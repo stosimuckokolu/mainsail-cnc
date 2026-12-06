@@ -1,5 +1,10 @@
 import React, { useState } from 'react';
-import { ConnectionMode, KlipperTelemetry, MachineConfig } from '../types/cnc';
+import {
+  ConnectionMode,
+  ControllerArchitecture,
+  KlipperTelemetry,
+  MachineConfig,
+} from '../types/cnc';
 import { Check, Copy, Link2, Save } from 'lucide-react';
 
 interface MachineConfigViewProps {
@@ -10,7 +15,20 @@ interface MachineConfigViewProps {
   onConnectMoonraker: (url: string) => void;
 }
 
-const KLIPPER_CNC_CFG_SNIPPET = `# SCM Tech 99L Klipper Retrofit — Quadrant 4 Bounds & Boring Block
+const SNIPPETS: Record<ControllerArchitecture, { title: string; subtitle: string; code: string }> = {
+  klipper_lpc1768: {
+    title: 'Klipper Host + LPC1768 MCU + ESP32-S3 RS-422 Bridge',
+    subtitle: 'Easiest path: LPC1768 runs standard Klipper MCU; Pi/Linux host drives ESP32-S3 RS-422',
+    code: `# 1) Flash standard Klipper firmware to LPC1768 (SKR 1.3/1.4 / Smoothieboard)
+# 2) Keep your ESP32-S3 Remote I/O firmware UNCHANGED (set #define LINK_IS_USB 0 for RS-422)
+# 3) Add to printer.cfg:
+
+[mcu]
+serial: /dev/serial/by-id/usb-Klipper_lpc1768_...
+
+[gcode_arcs]
+resolution: 0.2
+
 [stepper_x]
 position_min: -500
 position_endstop: 0
@@ -18,30 +36,58 @@ position_max: 3000
 
 [stepper_y]
 position_min: -1000
-position_endstop: 0
+position_endstop: 500
 position_max: 500
+homing_positive_dir: True
 
 [stepper_z]
 position_min: -10
 position_endstop: 180
 position_max: 180
+homing_positive_dir: True
 
 [pwm_tool spindle]
-pin: PA8
+pin: P2.4
 pwm: True
-hardware_pwm: True
 cycle_time: 0.001
 shutdown_value: 0
-scale: 24000
+scale: 24000`,
+  },
+  esp32s3_motion: {
+    title: 'ESP32-S3 Motion (FluidNC / GrblHAL) + ESP32-S3 RS-422 Remote I/O',
+    subtitle: 'Single-MCU real-time CNC motion (native G54-G59, G81-G83, G41/G42) + RS-422 head link',
+    code: `# FluidNC / GrblHAL on ESP32-S3 handles all CNC G-codes natively in C++:
+# - G54..G59 WCS, G53, G80..G85 canned drilling, G38.2 probing, G40..G42 cutter comp
+# - Dedicated UART2 RS-422 port sends COBS+CRC16 T_SET / T_HEART frames to your
+#   existing remote_io_esp32.ino node on the moving head (10m RS-422 @ 460800 baud).
 
-[gcode_macro M3]
-gcode:
-  {% set S = params.S|default(14000)|float %}
-  SET_PIN PIN=spindle VALUE={S}
-
-[gcode_macro M5]
-gcode:
-  SET_PIN PIN=spindle VALUE=0`;
+axes:
+  x:
+    steps_per_mm: 160.0
+    max_rate_mm_per_min: 30000
+    min_limit_mm: -500
+    max_limit_mm: 3000
+  y:
+    steps_per_mm: 160.0
+    max_rate_mm_per_min: 30000
+    min_limit_mm: -1000
+    max_limit_mm: 500
+  z:
+    steps_per_mm: 400.0
+    max_rate_mm_per_min: 6000
+    min_limit_mm: -10
+    max_limit_mm: 180`,
+  },
+  esp32p4_host: {
+    title: 'ESP32-P4 Main Controller + ESP32-S3 RS-422 Head Node',
+    subtitle: 'High-speed dual-core RISC-V motion + native RMII Ethernet & USB-HS + RS-422 UART',
+    code: `// ESP32-P4 Controller Architecture:
+// - Core 0: Step/Dir DMA / RMT trajectory interpolator + Moonraker-compatible WebSocket server
+// - Core 1: RS-422 UART COBS+CRC16 master polling remote_io_esp32.ino every 10ms
+// - Keep remote_io_esp32.ino untouched (#define LINK_IS_USB 0, LINK_BAUD 460800)
+// - Connect this Mainsail CNC UI directly over Ethernet WebSocket or Web Serial.`,
+  },
+};
 
 export const MachineConfigView: React.FC<MachineConfigViewProps> = ({
   config,
@@ -58,8 +104,10 @@ export const MachineConfigView: React.FC<MachineConfigViewProps> = ({
     onSaveConfig(draft);
   };
 
+  const activeSnippet = SNIPPETS[draft.controllerArch];
+
   const copySnippet = () => {
-    navigator.clipboard.writeText(KLIPPER_CNC_CFG_SNIPPET).then(() => {
+    navigator.clipboard.writeText(activeSnippet.code).then(() => {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
     });
@@ -74,10 +122,10 @@ export const MachineConfigView: React.FC<MachineConfigViewProps> = ({
         <div className="flex items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-slate-100">
-              SCM Tech 99L Klipper Host & Quadrant 4 Envelope
+              SCM Tech 99L Controller & Quadrant 4 Envelope
             </h2>
             <p className="text-xs text-slate-400">
-              Configure Moonraker WebSocket connection, signed travel limits, and panel dimensions
+              Select MCU target, Moonraker WebSocket host, signed travel bounds, and panel size
             </p>
           </div>
           <button
@@ -87,6 +135,35 @@ export const MachineConfigView: React.FC<MachineConfigViewProps> = ({
             <Save className="w-3.5 h-3.5" />
             Save Settings
           </button>
+        </div>
+
+        {/* Controller Target Architecture */}
+        <div className="flex flex-col gap-2">
+          <span className="text-xs font-semibold text-slate-200">
+            Motion MCU Target Architecture
+          </span>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            {(
+              [
+                { id: 'klipper_lpc1768', label: 'LPC1768 + Klipper' },
+                { id: 'esp32s3_motion', label: 'ESP32-S3 (FluidNC/GrblHAL)' },
+                { id: 'esp32p4_host', label: 'ESP32-P4 + RS-422' },
+              ] as Array<{ id: ControllerArchitecture; label: string }>
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setDraft({ ...draft, controllerArch: opt.id })}
+                className={`px-3 py-2 text-xs font-medium rounded-md border text-left transition-colors ${
+                  draft.controllerArch === opt.id
+                    ? 'bg-sky-600/20 border-sky-500 text-sky-200'
+                    : 'bg-[#10131b] border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="border border-slate-800 rounded-md p-4 bg-[#10131b] flex flex-col gap-3">
@@ -335,12 +412,8 @@ export const MachineConfigView: React.FC<MachineConfigViewProps> = ({
       <section className="lg:col-span-5 bg-[#151922] border border-slate-800 rounded-lg p-5 flex flex-col gap-3">
         <div className="flex items-center justify-between gap-2">
           <div>
-            <h2 className="text-base font-semibold text-slate-100">
-              SCM Tech 99L Klipper printer.cfg
-            </h2>
-            <p className="text-xs text-slate-400">
-              Quadrant 4 travel limits (-500..3000, -1000..500, -10..180) and spindle macros
-            </p>
+            <h2 className="text-base font-semibold text-slate-100">{activeSnippet.title}</h2>
+            <p className="text-xs text-slate-400">{activeSnippet.subtitle}</p>
           </div>
           <button
             type="button"
@@ -353,7 +426,7 @@ export const MachineConfigView: React.FC<MachineConfigViewProps> = ({
         </div>
 
         <pre className="bg-[#0c0f14] border border-slate-800 rounded-md p-3.5 text-xs font-mono text-slate-300 overflow-x-auto leading-5">
-          {KLIPPER_CNC_CFG_SNIPPET}
+          {activeSnippet.code}
         </pre>
       </section>
     </div>

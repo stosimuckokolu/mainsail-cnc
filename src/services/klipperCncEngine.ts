@@ -1,26 +1,31 @@
 import {
   ActiveHeadTool,
+  CncModalState,
   ConsoleEntry,
   KlipperTelemetry,
   LiveTraceSegment,
   MachineConfig,
   MoveType,
   ParsedGCode,
+  RemoteIoSnapshot,
   ToolpathSegment,
   Vec3,
   WcsName,
 } from '../types/cnc';
 import { parseGCode } from '../utils/gcodeParser';
 import { MoonrakerClient, MoonrakerStatusPayload } from './moonrakerClient';
+import { RemoteIoClient } from './remoteIoClient';
 
 interface QueuedMotionSegment extends ToolpathSegment {
   isMachineCoords: boolean;
   progressSoFar: number;
   lengthMm: number;
+  dwellRemainingSec: number;
 }
 
 export interface EngineCallbacks {
   onTelemetry: (t: KlipperTelemetry) => void;
+  onRemoteIo: (snap: RemoteIoSnapshot) => void;
   onLiveTrace: (segment: LiveTraceSegment) => void;
   onClearLiveTrace: () => void;
   onConsoleEntry: (entry: ConsoleEntry) => void;
@@ -49,11 +54,30 @@ export function toolCodeToActiveTool(code: number): ActiveHeadTool {
   return { mode: 'spindle', index: 0, label: 'Main Spindle (T0)' };
 }
 
+const DEFAULT_MODALS: CncModalState = {
+  motionMode: 0,
+  plane: 17,
+  distanceMode: 90,
+  arcIjkMode: 91.1,
+  units: 21,
+  feedMode: 94,
+  wcs: 'G54',
+  cutterComp: 40,
+  toolLengthComp: 49,
+  retractMode: 98,
+  spindleState: 'M5',
+  coolantMist: false,
+  coolantFlood: false,
+  activeH: 0,
+  activeD: 0,
+};
+
 export class KlipperCncEngine {
   private config: MachineConfig;
   private telemetry: KlipperTelemetry;
   private callbacks: EngineCallbacks;
   private moonraker: MoonrakerClient;
+  private remoteIo: RemoteIoClient;
 
   private motionQueue: QueuedMotionSegment[] = [];
   private activeSegment: QueuedMotionSegment | null = null;
@@ -63,6 +87,7 @@ export class KlipperCncEngine {
   private rafId: number | null = null;
   private lastUiEmit = 0;
   private lastRecordedMachinePos: Vec3 = { x: 0, y: 0, z: 120 };
+  private lastRemoteIoToolCode = -1;
 
   constructor(initialConfig: MachineConfig, callbacks: EngineCallbacks) {
     this.config = initialConfig;
@@ -92,6 +117,7 @@ export class KlipperCncEngine {
       spindleTargetRpm: 0,
       spindleOverride: 100,
       activeTool: { mode: 'spindle', index: 0, label: 'Main Spindle (T0)' },
+      modals: { ...DEFAULT_MODALS },
       activeLineIndex: -1,
       jobProgress: 0,
       jobFilename: null,
@@ -101,6 +127,10 @@ export class KlipperCncEngine {
       klipperVersion: 'v0.12.0-scm-tech99l',
     };
     this.lastRecordedMachinePos = { ...this.telemetry.machinePos };
+
+    this.remoteIo = new RemoteIoClient((snap) => {
+      this.callbacks.onRemoteIo(snap);
+    });
 
     this.moonraker = new MoonrakerClient({
       onStatusChange: (status, message) => {
@@ -138,6 +168,10 @@ export class KlipperCncEngine {
     return this.telemetry;
   }
 
+  public getRemoteIoClient(): RemoteIoClient {
+    return this.remoteIo;
+  }
+
   public getMoonrakerClient(): MoonrakerClient {
     return this.moonraker;
   }
@@ -156,6 +190,7 @@ export class KlipperCncEngine {
           : tool.mode === 'saw'
             ? 30
             : 0;
+    this.remoteIo.applyToolOutputs(tCode, this.telemetry.spindleTargetRpm > 0 && tCode === 0);
     if (this.telemetry.connectionMode === 'moonraker') {
       this.sendMdiCommand(`T${tCode}`);
     } else {
@@ -319,7 +354,10 @@ export class KlipperCncEngine {
           moveType = 'rapid';
         } else if (horiz < 0.05 && nextPos.z < prev.z) {
           moveType = 'plunge';
-        } else if (this.telemetry.liveVelocity > this.config.defaultRapidFeed * 0.78 && this.telemetry.workPos.z > 0.5) {
+        } else if (
+          this.telemetry.liveVelocity > this.config.defaultRapidFeed * 0.78 &&
+          this.telemetry.workPos.z > 0.5
+        ) {
           moveType = 'rapid';
         } else {
           moveType = 'cut';
@@ -369,15 +407,17 @@ export class KlipperCncEngine {
       return;
     }
 
+    this.lastRemoteIoToolCode = -1;
     this.motionQueue = parsed.segments.map((seg) => ({
       ...seg,
-      isMachineCoords: false,
+      isMachineCoords: Boolean(seg.isMachineCoords),
       progressSoFar: 0,
       lengthMm: Math.hypot(
         seg.end.x - seg.start.x,
         seg.end.y - seg.start.y,
         seg.end.z - seg.start.z,
       ),
+      dwellRemainingSec: (seg.dwellMs ?? 0) / 1000,
     }));
     this.activeSegment = null;
     this.telemetry.isJobRunning = true;
@@ -422,8 +462,12 @@ export class KlipperCncEngine {
     this.telemetry.isJobPaused = false;
     this.telemetry.spindleTargetRpm = 0;
     this.telemetry.liveVelocity = 0;
+    this.telemetry.modals.spindleState = 'M5';
+    this.telemetry.modals.coolantMist = false;
+    this.telemetry.modals.coolantFlood = false;
     this.telemetry.machineState = 'homed';
-    this.logConsole('info', 'Job cancelled; spindle & drills retracted (M5)');
+    this.remoteIo.allOutputsOff();
+    this.logConsole('info', 'Job cancelled; spindle & Remote I/O heads retracted (M5/M9)');
     this.emitTelemetryNow();
   }
 
@@ -438,8 +482,12 @@ export class KlipperCncEngine {
     this.telemetry.spindleTargetRpm = 0;
     this.telemetry.spindleRpm = 0;
     this.telemetry.liveVelocity = 0;
+    this.telemetry.modals.spindleState = 'M5';
+    this.telemetry.modals.coolantMist = false;
+    this.telemetry.modals.coolantFlood = false;
     this.telemetry.machineState = 'estop';
-    this.logConsole('error', '!! EMERGENCY STOP (M112) — Motion halted, heads disabled');
+    this.remoteIo.allOutputsOff();
+    this.logConsole('error', '!! EMERGENCY STOP (M112) — Motion halted, Remote I/O forced safe');
     this.emitTelemetryNow();
   }
 
@@ -502,7 +550,7 @@ export class KlipperCncEngine {
 
   public probeZ(): void {
     if (this.telemetry.connectionMode === 'moonraker') {
-      this.sendMdiCommand(`PROBE\nG92 Z${this.config.probePlateThickness.toFixed(3)}\nG0 Z35 F1800`);
+      this.sendMdiCommand(`G38.2 Z-20 F300\nG92 Z${this.config.probePlateThickness.toFixed(3)}\nG0 Z35 F1800`);
       return;
     }
     if (this.telemetry.machineState === 'estop') return;
@@ -514,7 +562,7 @@ export class KlipperCncEngine {
     wcs.z = stockTopMachineZ;
     this.enqueueMachineMove(start, touchPos, 'plunge', 450);
     this.enqueueMachineMove(touchPos, retractPos, 'rapid', 2400);
-    this.logConsole('tx', `PROBE -> G92 Z0.000 (${this.telemetry.activeWcs} Z=${wcs.z.toFixed(2)})`);
+    this.logConsole('tx', `G38.2 PROBE -> G92 Z0.000 (${this.telemetry.activeWcs} Z=${wcs.z.toFixed(2)})`);
     this.emitTelemetryNow();
   }
 
@@ -558,6 +606,7 @@ export class KlipperCncEngine {
 
   public setActiveWcs(wcs: WcsName): void {
     this.telemetry.activeWcs = wcs;
+    this.telemetry.modals.wcs = wcs;
     const off = this.telemetry.wcsOffsets[wcs];
     this.telemetry.workPos = {
       x: this.telemetry.machinePos.x - off.x,
@@ -584,6 +633,7 @@ export class KlipperCncEngine {
   public setSpindle(rpm: number): void {
     const clamped = Math.max(0, Math.min(this.config.spindleMaxRpm, Math.round(rpm)));
     this.telemetry.spindleTargetRpm = clamped;
+    this.telemetry.modals.spindleState = clamped > 0 ? 'M3' : 'M5';
     if (this.telemetry.connectionMode === 'moonraker') {
       const cmd = clamped > 0 ? `M3 S${clamped}` : 'M5';
       this.sendMdiCommand(cmd);
@@ -620,23 +670,48 @@ export class KlipperCncEngine {
     }
     if (upper === 'M5') {
       this.telemetry.spindleTargetRpm = 0;
+      this.telemetry.modals.spindleState = 'M5';
+      this.emitTelemetryNow();
+      return;
+    }
+    if (upper === 'M7') {
+      this.telemetry.modals.coolantMist = true;
+      this.remoteIo.setChannelByName('AIR_COOL', true);
+      this.emitTelemetryNow();
+      return;
+    }
+    if (upper === 'M8') {
+      this.telemetry.modals.coolantFlood = true;
+      this.remoteIo.setChannelByName('DUST_HOOD', true);
+      this.emitTelemetryNow();
+      return;
+    }
+    if (upper === 'M9') {
+      this.telemetry.modals.coolantMist = false;
+      this.telemetry.modals.coolantFlood = false;
+      this.remoteIo.setChannelByName('AIR_COOL', false);
+      this.remoteIo.setChannelByName('DUST_HOOD', false);
       this.emitTelemetryNow();
       return;
     }
 
     const tMatch = upper.match(/\bT(\d+)\b/);
     if (tMatch) {
-      this.telemetry.activeTool = toolCodeToActiveTool(parseInt(tMatch[1], 10));
+      const tCode = parseInt(tMatch[1], 10);
+      this.telemetry.activeTool = toolCodeToActiveTool(tCode);
+      this.remoteIo.applyToolOutputs(tCode, this.telemetry.spindleTargetRpm > 0 && tCode === 0);
     }
 
     const prefix = `G90\nG0 X${this.telemetry.workPos.x.toFixed(4)} Y${this.telemetry.workPos.y.toFixed(4)} Z${this.telemetry.workPos.z.toFixed(4)}\n`;
     const parsed = parseGCode(prefix + trimmed, this.config.defaultRapidFeed, this.config.defaultCutFeed);
 
-    const sMatch = upper.match(/M3\s+S(\d+)/);
+    const sMatch = upper.match(/M[34]\s+S(\d+)/);
     if (sMatch) {
       this.telemetry.spindleTargetRpm = Math.min(this.config.spindleMaxRpm, parseInt(sMatch[1], 10));
-    } else if (upper.includes('M3') && this.telemetry.spindleTargetRpm === 0) {
+      this.telemetry.modals.spindleState = upper.includes('M4') ? 'M4' : 'M3';
+    } else if ((upper.includes('M3') || upper.includes('M4')) && this.telemetry.spindleTargetRpm === 0) {
       this.telemetry.spindleTargetRpm = 14000;
+      this.telemetry.modals.spindleState = upper.includes('M4') ? 'M4' : 'M3';
     }
 
     const wcs = this.telemetry.wcsOffsets[this.telemetry.activeWcs];
@@ -647,26 +722,26 @@ export class KlipperCncEngine {
         seg.end.y - seg.start.y,
         seg.end.z - seg.start.z,
       );
-      if (lengthMm < 1e-4) continue;
+      if (lengthMm < 1e-4 && !seg.dwellMs && !seg.switchWcs) continue;
+      const offX = seg.isMachineCoords ? 0 : wcs.x;
+      const offY = seg.isMachineCoords ? 0 : wcs.y;
+      const offZ = seg.isMachineCoords ? 0 : wcs.z;
       this.motionQueue.push({
+        ...seg,
         start: {
-          x: clamp(seg.start.x + wcs.x, min.x, max.x),
-          y: clamp(seg.start.y + wcs.y, min.y, max.y),
-          z: clamp(seg.start.z + wcs.z, min.z, max.z),
+          x: clamp(seg.start.x + offX, min.x, max.x),
+          y: clamp(seg.start.y + offY, min.y, max.y),
+          z: clamp(seg.start.z + offZ, min.z, max.z),
         },
         end: {
-          x: clamp(seg.end.x + wcs.x, min.x, max.x),
-          y: clamp(seg.end.y + wcs.y, min.y, max.y),
-          z: clamp(seg.end.z + wcs.z, min.z, max.z),
+          x: clamp(seg.end.x + offX, min.x, max.x),
+          y: clamp(seg.end.y + offY, min.y, max.y),
+          z: clamp(seg.end.z + offZ, min.z, max.z),
         },
-        type: seg.type,
-        feedrate: seg.feedrate,
-        lineNumber: -1,
-        spindleRpm: seg.spindleRpm || this.telemetry.spindleTargetRpm,
-        toolCode: seg.toolCode,
         isMachineCoords: true,
         progressSoFar: 0,
         lengthMm,
+        dwellRemainingSec: (seg.dwellMs ?? 0) / 1000,
       });
     }
     this.logConsole('rx', 'ok');
@@ -691,6 +766,7 @@ export class KlipperCncEngine {
       isMachineCoords: true,
       progressSoFar: 0,
       lengthMm,
+      dwellRemainingSec: 0,
     });
   }
 
@@ -742,13 +818,23 @@ export class KlipperCncEngine {
             this.telemetry.isJobRunning = false;
             this.telemetry.jobProgress = 1;
             this.telemetry.spindleTargetRpm = 0;
+            this.telemetry.modals.spindleState = 'M5';
+            this.telemetry.modals.coolantMist = false;
+            this.telemetry.modals.coolantFlood = false;
             this.telemetry.machineState = 'homed';
+            this.remoteIo.allOutputsOff();
             this.logConsole('info', `Job completed in ${this.telemetry.jobElapsedSec.toFixed(1)}s`);
             this.emitTelemetryNow();
           }
           this.telemetry.liveVelocity = 0;
           break;
         }
+
+        if (next.switchWcs) {
+          this.telemetry.activeWcs = next.switchWcs;
+          this.telemetry.modals.wcs = next.switchWcs;
+        }
+
         if (!next.isMachineCoords) {
           const wcs = this.telemetry.wcsOffsets[this.telemetry.activeWcs];
           next.start = {
@@ -768,9 +854,31 @@ export class KlipperCncEngine {
           );
           next.isMachineCoords = true;
         }
+
         this.activeSegment = next;
+
+        if (next.modalsSnapshot) {
+          this.telemetry.modals = {
+            ...this.telemetry.modals,
+            ...next.modalsSnapshot,
+          };
+        }
+
         if (next.toolCode !== undefined) {
           this.telemetry.activeTool = toolCodeToActiveTool(next.toolCode);
+          if (next.toolCode !== this.lastRemoteIoToolCode) {
+            this.lastRemoteIoToolCode = next.toolCode;
+            this.remoteIo.applyToolOutputs(
+              next.toolCode,
+              (next.spindleRpm ?? 0) > 0 && next.toolCode === 0,
+            );
+          }
+        }
+        if (next.coolantMist !== undefined) {
+          this.remoteIo.setChannelByName('AIR_COOL', next.coolantMist);
+        }
+        if (next.coolantFlood !== undefined) {
+          this.remoteIo.setChannelByName('DUST_HOOD', next.coolantFlood);
         }
         if (next.spindleRpm !== undefined && this.telemetry.isJobRunning) {
           this.telemetry.spindleTargetRpm = next.spindleRpm;
@@ -778,10 +886,29 @@ export class KlipperCncEngine {
         if (next.lineNumber >= 0) {
           this.telemetry.activeLineIndex = next.lineNumber;
         }
+        if (next.pauseMode === 'M0' || next.pauseMode === 'M1') {
+          this.telemetry.isJobPaused = true;
+          this.telemetry.machineState = 'paused';
+          this.telemetry.liveVelocity = 0;
+          this.logConsole('info', `Program pause (${next.pauseMode}) — click Resume to continue`);
+          this.activeSegment = null;
+          this.emitTelemetryNow();
+          break;
+        }
       }
 
       const seg = this.activeSegment;
       if (seg.lengthMm < 1e-5) {
+        if (seg.dwellRemainingSec > 0) {
+          this.telemetry.liveVelocity = 0;
+          const consume = Math.min(remainingTime, seg.dwellRemainingSec);
+          seg.dwellRemainingSec -= consume;
+          remainingTime -= consume;
+          if (seg.dwellRemainingSec <= 1e-5) {
+            this.activeSegment = null;
+          }
+          continue;
+        }
         this.activeSegment = null;
         continue;
       }
@@ -800,9 +927,14 @@ export class KlipperCncEngine {
       if (travelPossible >= distRemaining) {
         this.telemetry.machinePos = { ...seg.end };
         remainingTime -= distRemaining / speedMmSec;
-        this.activeSegment = null;
-        movedThisFrame = true;
         this.updateLiveMachinePosition(this.telemetry.machinePos, seg.type);
+        movedThisFrame = true;
+        if (seg.dwellRemainingSec > 0) {
+          seg.lengthMm = 0;
+          seg.progressSoFar = 0;
+        } else {
+          this.activeSegment = null;
+        }
       } else {
         seg.progressSoFar += travelPossible;
         const t = seg.progressSoFar / Math.max(1e-6, seg.lengthMm);
@@ -834,6 +966,7 @@ export class KlipperCncEngine {
     this.callbacks.onTelemetry({
       ...this.telemetry,
       activeTool: { ...this.telemetry.activeTool },
+      modals: { ...this.telemetry.modals },
       homedAxes: { ...this.telemetry.homedAxes },
       machinePos: { ...this.telemetry.machinePos },
       workPos: { ...this.telemetry.workPos },
@@ -862,6 +995,7 @@ export class KlipperCncEngine {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
+    this.remoteIo.disconnectWebSerial();
     this.moonraker.disconnect();
   }
 }

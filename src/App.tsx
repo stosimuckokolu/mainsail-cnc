@@ -6,11 +6,13 @@ import {
   KlipperTelemetry,
   MachineConfig,
   ParsedGCode,
+  RemoteIoSnapshot,
   WcsName,
 } from './types/cnc';
 import { parseGCode } from './utils/gcodeParser';
 import { SAMPLE_GCODE_FILES } from './utils/sampleGcode';
 import { KlipperCncEngine } from './services/klipperCncEngine';
+import { createScmDefaultSnapshot } from './services/remoteIoClient';
 import { CncViewport3D, CncViewportHandle } from './components/CncViewport3D';
 import { DroPanel } from './components/DroPanel';
 import { JogPanel } from './components/JogPanel';
@@ -19,10 +21,12 @@ import { JobControlPanel } from './components/JobControlPanel';
 import { ConsolePanel } from './components/ConsolePanel';
 import { FilesView } from './components/FilesView';
 import { MachineConfigView } from './components/MachineConfigView';
+import { RemoteIoPanel } from './components/RemoteIoPanel';
 import { Link2, OctagonAlert, RotateCcw } from 'lucide-react';
 
 const INITIAL_CONFIG: MachineConfig = {
   name: 'SCM Tech 99L (Klipper Retrofit)',
+  controllerArch: 'klipper_lpc1768',
   moonrakerUrl: 'http://mainsailos.local:7125',
   axisBounds: {
     min: { x: -500, y: -1000, z: -10 },
@@ -60,6 +64,23 @@ const INITIAL_TELEMETRY: KlipperTelemetry = {
   spindleTargetRpm: 0,
   spindleOverride: 100,
   activeTool: { mode: 'spindle', index: 0, label: 'Main Spindle (T0)' },
+  modals: {
+    motionMode: 0,
+    plane: 17,
+    distanceMode: 90,
+    arcIjkMode: 91.1,
+    units: 21,
+    feedMode: 94,
+    wcs: 'G54',
+    cutterComp: 40,
+    toolLengthComp: 49,
+    retractMode: 98,
+    spindleState: 'M5',
+    coolantMist: false,
+    coolantFlood: false,
+    activeH: 0,
+    activeD: 0,
+  },
   activeLineIndex: -1,
   jobProgress: 0,
   jobFilename: SAMPLE_GCODE_FILES[0].name,
@@ -90,6 +111,7 @@ export default function App() {
   ]);
   const [liveTraceCount, setLiveTraceCount] = useState(0);
   const [moonrakerUrlInput, setMoonrakerUrlInput] = useState(INITIAL_CONFIG.moonrakerUrl);
+  const [remoteIo, setRemoteIo] = useState<RemoteIoSnapshot>(() => createScmDefaultSnapshot());
 
   const viewportRef = useRef<CncViewportHandle | null>(null);
   const engineRef = useRef<KlipperCncEngine | null>(null);
@@ -109,6 +131,9 @@ export default function App() {
     const engine = new KlipperCncEngine(INITIAL_CONFIG, {
       onTelemetry: (next) => {
         setTelemetry(next);
+      },
+      onRemoteIo: (snap) => {
+        setRemoteIo(snap);
       },
       onLiveTrace: (seg) => {
         viewportRef.current?.appendLiveSegment(seg);
@@ -130,6 +155,7 @@ export default function App() {
     });
     engineRef.current = engine;
     setTelemetry(engine.getTelemetry());
+    setRemoteIo(engine.getRemoteIoClient().getSnapshot());
 
     return () => {
       engine.dispose();
@@ -284,6 +310,7 @@ export default function App() {
           {(
             [
               { id: 'dashboard', label: 'Dashboard' },
+              { id: 'remote_io', label: 'Remote I/O' },
               { id: 'files', label: 'G-Code Files' },
               { id: 'console', label: 'Console' },
               { id: 'config', label: 'Machine Config' },
@@ -474,6 +501,56 @@ export default function App() {
               />
             </div>
           </div>
+        )}
+
+        {activeTab === 'remote_io' && (
+          <RemoteIoPanel
+            snapshot={remoteIo}
+            webSerialSupported={
+              engineRef.current?.getRemoteIoClient().isWebSerialSupported() ??
+              (typeof navigator !== 'undefined' && 'serial' in navigator)
+            }
+            onConnectWebSerial={(baud) => {
+              engineRef.current
+                ?.getRemoteIoClient()
+                .connectWebSerial(baud)
+                .catch((err) => {
+                  const msg = err instanceof Error ? err.message : 'Web Serial connection failed';
+                  setConsoleEntries((prev) => [
+                    ...prev.slice(-199),
+                    {
+                      id: `serial-err-${Date.now()}`,
+                      timestamp: new Date().toTimeString().slice(0, 8),
+                      direction: 'error',
+                      text: `Remote I/O Serial: ${msg}`,
+                    },
+                  ]);
+                });
+            }}
+            onDisconnectWebSerial={() => {
+              engineRef.current?.getRemoteIoClient().disconnectWebSerial();
+            }}
+            onToggleOutput={(ch, nextOn) => {
+              engineRef.current?.getRemoteIoClient().setChannel(ch, nextOn);
+            }}
+            onToggleBenchInput={(ch) => {
+              engineRef.current?.getRemoteIoClient().toggleBenchInput(ch);
+            }}
+            onAllOff={() => {
+              engineRef.current?.getRemoteIoClient().allOutputsOff();
+            }}
+            onDownloadCfg={() => {
+              const cfgText = engineRef.current?.getRemoteIoClient().renderRemoteIoCfg();
+              if (!cfgText) return;
+              const blob = new Blob([cfgText], { type: 'text/plain;charset=utf-8' });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = 'scm_tech99l_remote_io.cfg';
+              a.click();
+              URL.revokeObjectURL(url);
+            }}
+          />
         )}
 
         {activeTab === 'files' && (

@@ -50,6 +50,19 @@ export const DroPanel: React.FC<DroPanelProps> = ({
   ];
 
   const isSpindleOn = telemetry.spindleTargetRpm > 0;
+  const m = telemetry.modals;
+  const modalTokens = [
+    `G${m.motionMode}`,
+    `G${m.plane}`,
+    `G${m.distanceMode}`,
+    `G${m.units}`,
+    `G${m.cutterComp}`,
+    `G${m.toolLengthComp}`,
+    `G${m.retractMode}`,
+    m.spindleState,
+    m.coolantMist ? 'M7' : null,
+    m.coolantFlood ? 'M8' : null,
+  ].filter(Boolean);
 
   return (
     <section className="bg-[#151922] border border-slate-800 rounded-lg p-4 flex flex-col gap-3">
@@ -106,6 +119,21 @@ export const DroPanel: React.FC<DroPanelProps> = ({
         ))}
       </div>
 
+      {/* Active CNC Modals Strip */}
+      <div className="text-[11px] font-mono text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5 px-1">
+        <span className="text-slate-500">Modals:</span>
+        {modalTokens.map((tok, i) => (
+          <React.Fragment key={tok}>
+            {i > 0 && (
+              <span className="text-slate-600" aria-hidden="true">
+                ·
+              </span>
+            )}
+            <span className="text-slate-200">{tok}</span>
+          </React.Fragment>
+        ))}
+      </div>
+
       {/* Quick Zero & Live Motion Readout */}
       <div className="flex items-center justify-between gap-2 pt-0.5">
         <div className="flex items-center gap-1.5">
@@ -137,7 +165,7 @@ export const DroPanel: React.FC<DroPanelProps> = ({
           <button
             type="button"
             onClick={() =>
-              onSetSpindle(isSpindleOn ? 0 : Math.min(spindleMaxRpm, 12000))
+              onSetSpindle(isSpindleOn ? 0 : Math.min(spindleMaxRpm, 14000))
             }
             className={`px-2.5 py-1 rounded border flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
               isSpindleOn

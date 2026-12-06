@@ -1,14 +1,32 @@
-import { MoveType, ParsedGCode, ToolpathSegment, Vec3 } from '../types/cnc';
+import { CncModalState, MoveType, ParsedGCode, ToolpathSegment, Vec3, WcsName } from '../types/cnc';
 
 interface ParserState {
   pos: Vec3;
   absolute: boolean;
-  unitsScale: number; // 1 for mm (G21), 25.4 for inches (G20)
-  motionMode: 0 | 1 | 2 | 3; // G0, G1, G2, G3
-  plane: 17 | 18 | 19; // G17 XY, G18 XZ, G19 YZ
+  arcAbsolute: boolean; // G90.1 true, G91.1 false (default)
+  unitsScale: number;   // 1 for mm (G21), 25.4 for inches (G20)
+  motionMode: 0 | 1 | 2 | 3 | 80 | 81 | 82 | 83 | 85;
+  plane: 17 | 18 | 19;
+  feedMode: 93 | 94;
+  wcs: WcsName;
+  cutterComp: 40 | 41 | 42;
+  toolLengthComp: 43 | 49;
+  retractMode: 98 | 99;
   feedrate: number;
   spindleRpm: number;
+  spindleDir: 'M3' | 'M4' | 'M5';
+  coolantMist: boolean;
+  coolantFlood: boolean;
   toolCode: number;
+  activeH: number;
+  activeD: number;
+  g92Offset: Vec3;
+  // Canned cycle sticky parameters
+  cannedInitialZ: number;
+  cannedZ: number;
+  cannedR: number;
+  cannedQ: number; // peck depth
+  cannedP: number; // dwell ms
 }
 
 const ARC_STEP_MM = 0.8;
@@ -33,11 +51,32 @@ function parseWords(cleanLine: string): Array<{ letter: string; value: number }>
   return words;
 }
 
+function snapshotModals(st: ParserState): Partial<CncModalState> {
+  return {
+    motionMode: st.motionMode,
+    plane: st.plane,
+    distanceMode: st.absolute ? 90 : 91,
+    arcIjkMode: st.arcAbsolute ? 90.1 : 91.1,
+    units: st.unitsScale === 25.4 ? 20 : 21,
+    feedMode: st.feedMode,
+    wcs: st.wcs,
+    cutterComp: st.cutterComp,
+    toolLengthComp: st.toolLengthComp,
+    retractMode: st.retractMode,
+    spindleState: st.spindleDir,
+    coolantMist: st.coolantMist,
+    coolantFlood: st.coolantFlood,
+    activeH: st.activeH,
+    activeD: st.activeD,
+  };
+}
+
 function subdivideArc(
   start: Vec3,
   end: Vec3,
   clockwise: boolean,
   plane: 17 | 18 | 19,
+  arcAbsolute: boolean,
   iVal: number | undefined,
   jVal: number | undefined,
   kVal: number | undefined,
@@ -61,23 +100,34 @@ function subdivideArc(
   let cv = sv;
 
   if (iVal !== undefined || jVal !== undefined || kVal !== undefined) {
-    if (plane === 17) {
-      cu = su + (iVal ?? 0);
-      cv = sv + (jVal ?? 0);
-    } else if (plane === 18) {
-      cu = su + (kVal ?? 0);
-      cv = sv + (iVal ?? 0);
+    if (arcAbsolute) {
+      if (plane === 17) {
+        cu = iVal ?? su;
+        cv = jVal ?? sv;
+      } else if (plane === 18) {
+        cu = kVal ?? su;
+        cv = iVal ?? sv;
+      } else {
+        cu = jVal ?? su;
+        cv = kVal ?? sv;
+      }
     } else {
-      cu = su + (jVal ?? 0);
-      cv = sv + (kVal ?? 0);
+      if (plane === 17) {
+        cu = su + (iVal ?? 0);
+        cv = sv + (jVal ?? 0);
+      } else if (plane === 18) {
+        cu = su + (kVal ?? 0);
+        cv = sv + (iVal ?? 0);
+      } else {
+        cu = su + (jVal ?? 0);
+        cv = sv + (kVal ?? 0);
+      }
     }
   } else if (rVal !== undefined && rVal !== 0) {
     const du = eu - su;
     const dv = ev - sv;
     const chord = Math.hypot(du, dv);
-    if (chord < 1e-6) {
-      return [end];
-    }
+    if (chord < 1e-6) return [end];
     const r = Math.abs(rVal);
     const halfChord = Math.min(r, chord / 2);
     const h = Math.sqrt(Math.max(0, r * r - halfChord * halfChord));
@@ -93,9 +143,7 @@ function subdivideArc(
   }
 
   const radius = Math.hypot(su - cu, sv - cv);
-  if (radius < 1e-5) {
-    return [end];
-  }
+  if (radius < 1e-5) return [end];
 
   const startAngle = Math.atan2(sv - cv, su - cu);
   const endAngle = Math.atan2(ev - cv, eu - cu);
@@ -126,8 +174,8 @@ function subdivideArc(
 
 export function parseGCode(
   source: string,
-  defaultRapidFeed = 12000,
-  defaultCutFeed = 3500,
+  defaultRapidFeed = 14000,
+  defaultCutFeed = 4500,
 ): ParsedGCode {
   const lines = source.split(/\r?\n/);
   const segments: ToolpathSegment[] = [];
@@ -135,12 +183,29 @@ export function parseGCode(
   const state: ParserState = {
     pos: { x: 0, y: 0, z: 45 },
     absolute: true,
+    arcAbsolute: false,
     unitsScale: 1,
     motionMode: 0,
     plane: 17,
+    feedMode: 94,
+    wcs: 'G54',
+    cutterComp: 40,
+    toolLengthComp: 49,
+    retractMode: 98,
     feedrate: defaultCutFeed,
     spindleRpm: 0,
+    spindleDir: 'M5',
+    coolantMist: false,
+    coolantFlood: false,
     toolCode: 0,
+    activeH: 0,
+    activeD: 0,
+    g92Offset: { x: 0, y: 0, z: 0 },
+    cannedInitialZ: 45,
+    cannedZ: -10,
+    cannedR: 3,
+    cannedQ: 5,
+    cannedP: 0,
   };
 
   const min: Vec3 = { x: Infinity, y: Infinity, z: Infinity };
@@ -159,6 +224,42 @@ export function parseGCode(
     if (p.z > max.z) max.z = p.z;
   };
 
+  const pushSegment = (
+    from: Vec3,
+    to: Vec3,
+    type: MoveType,
+    feed: number,
+    lineNumber: number,
+    extra?: Partial<ToolpathSegment>,
+  ) => {
+    const dist = Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z);
+    if (dist < 1e-5 && !extra?.dwellMs && !extra?.pauseMode && !extra?.switchWcs) {
+      return;
+    }
+    const effectiveFeed = state.feedMode === 93 && feed > 0 && dist > 0 ? dist * feed : feed;
+    segments.push({
+      start: { ...from },
+      end: { ...to },
+      type,
+      feedrate: Math.max(1, effectiveFeed),
+      lineNumber,
+      spindleRpm: state.spindleRpm,
+      spindleDir: state.spindleDir,
+      toolCode: state.toolCode,
+      coolantMist: state.coolantMist,
+      coolantFlood: state.coolantFlood,
+      modalsSnapshot: snapshotModals(state),
+      ...extra,
+    });
+    updateBounds(from);
+    updateBounds(to);
+    totalLengthMm += dist;
+    if (type === 'rapid') rapidLengthMm += dist;
+    else cutLengthMm += dist;
+    estimatedTimeSec += (dist / Math.max(1, effectiveFeed)) * 60;
+    if (extra?.dwellMs) estimatedTimeSec += extra.dwellMs / 1000;
+  };
+
   for (let idx = 0; idx < lines.length; idx++) {
     const clean = stripComments(lines[idx]);
     if (!clean) continue;
@@ -174,44 +275,108 @@ export function parseGCode(
     let jVal: number | undefined;
     let kVal: number | undefined;
     let rVal: number | undefined;
+    let pVal: number | undefined;
+    let qVal: number | undefined;
+    let sVal: number | undefined;
     let isHomeCmd = false;
-    let homeAxes = { x: false, y: false, z: false };
+    let isProbeCmd = false;
+    let isMachineMove = false; // G53 non-modal
+    let isG92Cmd = false;
+    let isG92Reset = false;
+    let dwellMs = 0;
+    let pauseMode: 'M0' | 'M1' | 'M2' | 'M30' | undefined;
+    let switchedWcs: WcsName | undefined;
+    let enteredCanned = false;
+    const homeAxes = { x: false, y: false, z: false };
 
     for (const { letter, value } of words) {
       switch (letter) {
         case 'G': {
-          const code = Math.round(value);
-          if (code === 0) state.motionMode = 0;
-          else if (code === 1) state.motionMode = 1;
-          else if (code === 2) state.motionMode = 2;
-          else if (code === 3) state.motionMode = 3;
-          else if (code === 17) state.plane = 17;
-          else if (code === 18) state.plane = 18;
-          else if (code === 19) state.plane = 19;
-          else if (code === 20) state.unitsScale = 25.4;
-          else if (code === 21) state.unitsScale = 1;
-          else if (code === 28) isHomeCmd = true;
-          else if (code === 90) state.absolute = true;
-          else if (code === 91) state.absolute = false;
+          const raw = Math.round(value * 10) / 10;
+          if (raw === 0) state.motionMode = 0;
+          else if (raw === 1) state.motionMode = 1;
+          else if (raw === 2) state.motionMode = 2;
+          else if (raw === 3) state.motionMode = 3;
+          else if (raw === 4) {
+            // Dwell handled via P or S on the same line
+          } else if (raw === 17) state.plane = 17;
+          else if (raw === 18) state.plane = 18;
+          else if (raw === 19) state.plane = 19;
+          else if (raw === 20) state.unitsScale = 25.4;
+          else if (raw === 21) state.unitsScale = 1;
+          else if (raw === 28 || raw === 28.1) isHomeCmd = true;
+          else if (raw === 38.2 || raw === 38.3) isProbeCmd = true;
+          else if (raw === 40) state.cutterComp = 40;
+          else if (raw === 41) state.cutterComp = 41;
+          else if (raw === 42) state.cutterComp = 42;
+          else if (raw === 43) state.toolLengthComp = 43;
+          else if (raw === 49) {
+            state.toolLengthComp = 49;
+            state.activeH = 0;
+          } else if (raw === 53) isMachineMove = true;
+          else if (raw >= 54 && raw <= 59) {
+            const wcsName = `G${Math.round(raw)}` as WcsName;
+            state.wcs = wcsName;
+            switchedWcs = wcsName;
+          } else if (raw === 80) state.motionMode = 80;
+          else if (raw === 81 || raw === 82 || raw === 83 || raw === 85) {
+            state.motionMode = raw;
+            enteredCanned = true;
+          } else if (raw === 90) state.absolute = true;
+          else if (raw === 91) state.absolute = false;
+          else if (raw === 90.1) state.arcAbsolute = true;
+          else if (raw === 91.1) state.arcAbsolute = false;
+          else if (raw === 92) isG92Cmd = true;
+          else if (raw === 92.1) isG92Reset = true;
+          else if (raw === 93) state.feedMode = 93;
+          else if (raw === 94) state.feedMode = 94;
+          else if (raw === 98) state.retractMode = 98;
+          else if (raw === 99) state.retractMode = 99;
           break;
         }
         case 'M': {
           const code = Math.round(value);
-          if (code === 3 || code === 4) {
+          if (code === 0) pauseMode = 'M0';
+          else if (code === 1) pauseMode = 'M1';
+          else if (code === 2) pauseMode = 'M2';
+          else if (code === 30) pauseMode = 'M30';
+          else if (code === 3) {
+            state.spindleDir = 'M3';
+            if (state.spindleRpm === 0) state.spindleRpm = 14000;
+          } else if (code === 4) {
+            state.spindleDir = 'M4';
             if (state.spindleRpm === 0) state.spindleRpm = 14000;
           } else if (code === 5) {
+            state.spindleDir = 'M5';
             state.spindleRpm = 0;
+          } else if (code === 7) state.coolantMist = true;
+          else if (code === 8) state.coolantFlood = true;
+          else if (code === 9) {
+            state.coolantMist = false;
+            state.coolantFlood = false;
           }
           break;
         }
         case 'T':
           state.toolCode = Math.round(value);
           break;
+        case 'H':
+          state.activeH = Math.round(value);
+          break;
+        case 'D':
+          state.activeD = Math.round(value);
+          break;
         case 'S':
-          state.spindleRpm = Math.max(0, value);
+          sVal = value;
           break;
         case 'F':
           if (value > 0) state.feedrate = value * state.unitsScale;
+          break;
+        case 'P':
+          pVal = value;
+          break;
+        case 'Q':
+          qVal = value * state.unitsScale;
           break;
         case 'X':
           if (isHomeCmd) homeAxes.x = true;
@@ -249,6 +414,46 @@ export function parseGCode(
       }
     }
 
+    // Handle G4 Dwell vs S Spindle RPM
+    const isG4 = words.some((w) => w.letter === 'G' && Math.round(w.value) === 4);
+    if (isG4) {
+      if (pVal !== undefined) {
+        // LinuxCNC/Klipper G4 P<ms> (or seconds if small; Klipper uses P in ms!)
+        dwellMs = Math.max(0, pVal);
+      } else if (sVal !== undefined) {
+        dwellMs = Math.max(0, sVal * 1000);
+      }
+      if (dwellMs > 0) {
+        pushSegment(state.pos, state.pos, 'rapid', defaultRapidFeed, idx, { dwellMs });
+      }
+      continue;
+    } else if (sVal !== undefined) {
+      state.spindleRpm = Math.max(0, sVal);
+    }
+
+    if (isG92Reset) {
+      state.g92Offset = { x: 0, y: 0, z: 0 };
+      continue;
+    }
+    if (isG92Cmd) {
+      if (targetX !== undefined) state.g92Offset.x = state.pos.x - targetX;
+      if (targetY !== undefined) state.g92Offset.y = state.pos.y - targetY;
+      if (targetZ !== undefined) state.g92Offset.z = state.pos.z - targetZ;
+      continue;
+    }
+
+    if (pauseMode) {
+      pushSegment(state.pos, state.pos, 'rapid', defaultRapidFeed, idx, { pauseMode });
+      continue;
+    }
+
+    if (switchedWcs && !hasMotionCoords) {
+      pushSegment(state.pos, state.pos, 'rapid', defaultRapidFeed, idx, {
+        switchWcs: switchedWcs,
+      });
+      continue;
+    }
+
     if (isHomeCmd) {
       const homeAll = !homeAxes.x && !homeAxes.y && !homeAxes.z;
       const next: Vec3 = {
@@ -256,30 +461,110 @@ export function parseGCode(
         y: homeAll || homeAxes.y ? 0 : state.pos.y,
         z: homeAll || homeAxes.z ? 120 : state.pos.z,
       };
-      const dist = Math.hypot(
-        next.x - state.pos.x,
-        next.y - state.pos.y,
-        next.z - state.pos.z,
-      );
-      if (dist > 1e-4) {
-        segments.push({
-          start: { ...state.pos },
-          end: next,
-          type: 'rapid',
-          feedrate: defaultRapidFeed,
-          lineNumber: idx,
-          spindleRpm: state.spindleRpm,
-          toolCode: state.toolCode,
-        });
-        rapidLengthMm += dist;
-        totalLengthMm += dist;
-        estimatedTimeSec += (dist / defaultRapidFeed) * 60;
-      }
+      pushSegment(state.pos, next, 'rapid', defaultRapidFeed, idx, { isMachineCoords: true });
       state.pos = next;
       continue;
     }
 
+    // Canned drilling / boring cycles (G81, G82, G83, G85)
+    if (
+      state.motionMode === 81 ||
+      state.motionMode === 82 ||
+      state.motionMode === 83 ||
+      state.motionMode === 85
+    ) {
+      if (enteredCanned) {
+        state.cannedInitialZ = state.pos.z;
+      }
+      if (targetZ !== undefined) {
+        state.cannedZ = state.absolute ? targetZ : state.pos.z + targetZ;
+      }
+      if (rVal !== undefined) {
+        state.cannedR = state.absolute ? rVal : state.pos.z + rVal;
+      }
+      if (qVal !== undefined && qVal > 0) {
+        state.cannedQ = qVal;
+      }
+      if (pVal !== undefined && pVal >= 0) {
+        state.cannedP = pVal;
+      }
+
+      if (hasMotionCoords) {
+        const holeX =
+          targetX !== undefined
+            ? state.absolute
+              ? targetX
+              : state.pos.x + targetX
+            : state.pos.x;
+        const holeY =
+          targetY !== undefined
+            ? state.absolute
+              ? targetY
+              : state.pos.y + targetY
+            : state.pos.y;
+        const retractZ =
+          state.retractMode === 98
+            ? Math.max(state.cannedInitialZ, state.cannedR)
+            : state.cannedR;
+
+        // 1. Rapid XY at safe Z
+        const xyPos: Vec3 = { x: holeX, y: holeY, z: state.pos.z };
+        pushSegment(state.pos, xyPos, 'rapid', defaultRapidFeed, idx);
+
+        // 2. Rapid Z to R-plane
+        const rPos: Vec3 = { x: holeX, y: holeY, z: state.cannedR };
+        pushSegment(xyPos, rPos, 'rapid', defaultRapidFeed, idx);
+
+        if (state.motionMode === 83) {
+          // Peck drilling cycle G83 with Q pecks
+          const peck = Math.max(0.5, state.cannedQ);
+          let curZ = state.cannedR;
+          let prev = rPos;
+          while (curZ > state.cannedZ + 1e-4) {
+            const nextZ = Math.max(state.cannedZ, curZ - peck);
+            const bottom: Vec3 = { x: holeX, y: holeY, z: nextZ };
+            pushSegment(prev, bottom, 'plunge', state.feedrate, idx);
+            if (nextZ > state.cannedZ + 1e-4) {
+              // Chip break / full retract to R plane, then rapid back just above previous cut
+              pushSegment(bottom, rPos, 'rapid', defaultRapidFeed, idx);
+              const approachZ = Math.min(state.cannedR, nextZ + 0.6);
+              const approach: Vec3 = { x: holeX, y: holeY, z: approachZ };
+              pushSegment(rPos, approach, 'rapid', defaultRapidFeed, idx);
+              prev = approach;
+            } else {
+              prev = bottom;
+            }
+            curZ = nextZ;
+          }
+          const finalPos: Vec3 = { x: holeX, y: holeY, z: retractZ };
+          pushSegment(prev, finalPos, 'rapid', defaultRapidFeed, idx);
+          state.pos = finalPos;
+        } else {
+          // G81, G82 (with dwell), G85 (feed out)
+          const bottom: Vec3 = { x: holeX, y: holeY, z: state.cannedZ };
+          pushSegment(rPos, bottom, 'plunge', state.feedrate, idx, {
+            dwellMs: state.motionMode === 82 ? state.cannedP : undefined,
+          });
+          const outPos: Vec3 = { x: holeX, y: holeY, z: retractZ };
+          pushSegment(
+            bottom,
+            outPos,
+            state.motionMode === 85 ? 'cut' : 'rapid',
+            state.motionMode === 85 ? state.feedrate : defaultRapidFeed,
+            idx,
+          );
+          state.pos = outPos;
+        }
+      }
+      continue;
+    }
+
     if (!hasMotionCoords && iVal === undefined && jVal === undefined && kVal === undefined) {
+      if (switchedWcs) {
+        pushSegment(state.pos, state.pos, 'rapid', defaultRapidFeed, idx, {
+          switchWcs: switchedWcs,
+        });
+      }
       continue;
     }
 
@@ -295,12 +580,19 @@ export function parseGCode(
           z: state.pos.z + (targetZ ?? 0),
         };
 
+    if (isProbeCmd) {
+      pushSegment(state.pos, endPos, 'plunge', Math.min(state.feedrate, 450), idx);
+      state.pos = endPos;
+      continue;
+    }
+
     if (state.motionMode === 2 || state.motionMode === 3) {
       const arcPoints = subdivideArc(
         state.pos,
         endPos,
         state.motionMode === 2,
         state.plane,
+        state.arcAbsolute,
         iVal,
         jVal,
         kVal,
@@ -308,58 +600,26 @@ export function parseGCode(
       );
       let prev = { ...state.pos };
       for (const pt of arcPoints) {
-        const dist = Math.hypot(pt.x - prev.x, pt.y - prev.y, pt.z - prev.z);
-        if (dist > 1e-5) {
-          segments.push({
-            start: prev,
-            end: pt,
-            type: 'arc',
-            feedrate: state.feedrate,
-            lineNumber: idx,
-            spindleRpm: state.spindleRpm,
-            toolCode: state.toolCode,
-          });
-          updateBounds(prev);
-          updateBounds(pt);
-          cutLengthMm += dist;
-          totalLengthMm += dist;
-          estimatedTimeSec += (dist / Math.max(1, state.feedrate)) * 60;
-          prev = pt;
-        }
+        pushSegment(prev, pt, 'arc', state.feedrate, idx, {
+          isMachineCoords: isMachineMove,
+        });
+        prev = pt;
       }
       state.pos = endPos;
-    } else {
-      const dist = Math.hypot(
-        endPos.x - state.pos.x,
-        endPos.y - state.pos.y,
-        endPos.z - state.pos.z,
-      );
-      if (dist > 1e-5) {
-        let moveType: MoveType = state.motionMode === 0 ? 'rapid' : 'cut';
-        if (
-          moveType === 'cut' &&
-          endPos.z < state.pos.z &&
-          Math.hypot(endPos.x - state.pos.x, endPos.y - state.pos.y) < 0.05
-        ) {
-          moveType = 'plunge';
-        }
-        const feed = moveType === 'rapid' ? defaultRapidFeed : state.feedrate;
-        segments.push({
-          start: { ...state.pos },
-          end: { ...endPos },
-          type: moveType,
-          feedrate: feed,
-          lineNumber: idx,
-          spindleRpm: state.spindleRpm,
-          toolCode: state.toolCode,
-        });
-        updateBounds(state.pos);
-        updateBounds(endPos);
-        totalLengthMm += dist;
-        if (moveType === 'rapid') rapidLengthMm += dist;
-        else cutLengthMm += dist;
-        estimatedTimeSec += (dist / Math.max(1, feed)) * 60;
+    } else if (state.motionMode === 0 || state.motionMode === 1) {
+      let moveType: MoveType = state.motionMode === 0 ? 'rapid' : 'cut';
+      if (
+        moveType === 'cut' &&
+        endPos.z < state.pos.z &&
+        Math.hypot(endPos.x - state.pos.x, endPos.y - state.pos.y) < 0.05
+      ) {
+        moveType = 'plunge';
       }
+      const feed = moveType === 'rapid' ? defaultRapidFeed : state.feedrate;
+      pushSegment(state.pos, endPos, moveType, feed, idx, {
+        isMachineCoords: isMachineMove,
+        switchWcs: switchedWcs,
+      });
       state.pos = endPos;
     }
   }

@@ -23,6 +23,26 @@ export interface ActiveHeadTool {
   label: string;
 }
 
+export type ControllerArchitecture = 'klipper_lpc1768' | 'esp32s3_motion' | 'esp32p4_host';
+
+export interface CncModalState {
+  motionMode: 0 | 1 | 2 | 3 | 80 | 81 | 82 | 83 | 85;
+  plane: 17 | 18 | 19;
+  distanceMode: 90 | 91;
+  arcIjkMode: 90.1 | 91.1;
+  units: 20 | 21;
+  feedMode: 93 | 94;
+  wcs: WcsName;
+  cutterComp: 40 | 41 | 42;
+  toolLengthComp: 43 | 49;
+  retractMode: 98 | 99;
+  spindleState: 'M3' | 'M4' | 'M5';
+  coolantMist: boolean;  // M7 (Air Blast)
+  coolantFlood: boolean; // M8 (Dust Hood / Vacuum)
+  activeH: number;
+  activeD: number;
+}
+
 export interface ToolpathSegment {
   start: Vec3;
   end: Vec3;
@@ -30,7 +50,15 @@ export interface ToolpathSegment {
   feedrate: number;
   lineNumber: number;
   spindleRpm: number;
+  spindleDir?: 'M3' | 'M4' | 'M5';
   toolCode?: number; // T0 spindle, T1-T14 top drills, T21-T26 side drills, T30 saw
+  isMachineCoords?: boolean; // G53 non-modal machine move
+  dwellMs?: number; // G4 dwell before/after
+  pauseMode?: 'M0' | 'M1' | 'M2' | 'M30';
+  switchWcs?: WcsName;
+  coolantMist?: boolean;
+  coolantFlood?: boolean;
+  modalsSnapshot?: Partial<CncModalState>;
 }
 
 export interface ParsedGCode {
@@ -55,6 +83,7 @@ export interface LiveTraceSegment {
 
 export interface MachineConfig {
   name: string;
+  controllerArch: ControllerArchitecture;
   moonrakerUrl: string;
   axisBounds: AxisBounds; // SCM Tech 99L: X[-500..3000], Y[-1000..500], Z[-10..180]
   spindleMaxRpm: number;
@@ -86,6 +115,7 @@ export interface KlipperTelemetry {
   spindleTargetRpm: number;
   spindleOverride: number; // percent (50..150)
   activeTool: ActiveHeadTool;
+  modals: CncModalState;
   activeLineIndex: number;
   jobProgress: number; // 0..1
   jobFilename: string | null;
@@ -93,6 +123,38 @@ export interface KlipperTelemetry {
   isJobRunning: boolean;
   isJobPaused: boolean;
   klipperVersion: string;
+}
+
+export interface RemoteIoGroup {
+  name: string;
+  mask: bigint;
+}
+
+export interface RemoteIoRule {
+  gated: bigint;
+  reqIn: bigint;
+  reqOut: bigint;
+}
+
+export interface RemoteIoSnapshot {
+  transport: 'bench' | 'webserial';
+  connected: boolean;
+  baudRate: number;
+  statusText: string;
+  inputsMask: bigint;
+  outputsMask: bigint;
+  dirMask: bigint;
+  safeMask: bigint;
+  invMask: bigint;
+  activeMask: bigint;
+  flags: number; // bit0 forcedSafe, bit2 ruleTrip, bit4 expFault, bit5 pcfOutOk, bit6 pcfInOk
+  bootCount: number;
+  rxOk: number;
+  rxBad: number;
+  names: string[];
+  groups: RemoteIoGroup[];
+  rules: RemoteIoRule[];
+  lastAckMessage: string;
 }
 
 export interface ConsoleEntry {
@@ -110,6 +172,6 @@ export interface GCodeFileItem {
   content?: string;
 }
 
-export type ActiveTab = 'dashboard' | 'files' | 'console' | 'config';
+export type ActiveTab = 'dashboard' | 'remote_io' | 'files' | 'console' | 'config';
 
 export type CameraPreset = 'iso' | 'top' | 'front' | 'side' | 'fit';

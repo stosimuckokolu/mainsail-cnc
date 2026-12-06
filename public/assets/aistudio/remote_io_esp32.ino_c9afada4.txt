@@ -1,0 +1,982 @@
+// Remote I/O firmware v2 - ESP32-S3 DevKitC-1 (N16R8) + 2x PCF8574T.
+//
+// Logical channels (48), 64-bit masks on the wire:
+//   0..31   native GPIO via PIN_MAP[] (direction configurable, stored in NV)
+//   32..39  PCF8574 "OUT" expander, always outputs   (default I2C addr 0x20)
+//   40..47  PCF8574 "IN"  expander, always inputs    (default I2C addr 0x21)
+//
+// Wire format:  COBS( type u8 | seq u16 LE | payload | crc16-CCITT u16 LE ) + 0x00
+//
+//  type  name       dir        payload
+//  0x01  STATUS     ESP->host  inputs u64, outputs u64, flags u8, boot u8
+//  0x02  SET        host->ESP  mask u64, value u64
+//  0x03  ACK        ESP->host  ack_seq u16, result u8
+//  0x04  HEART      host->ESP  (empty)
+//  0x05  DIAG       ESP->host  uptime_ms u32, rx_ok u16, rx_bad u16, rx_ovf u16,
+//                              wd_trips u16, i2c_err u16
+//  0x06  CFG_GET    host->ESP  (empty) -> ESP sends the full config dump
+//  0x07  CFG        ESP->host  dir u64, safe u64, inv u64, addrOut u8, addrIn u8,
+//                              diag_ms u16
+//  0x08  CFG_SET    host->ESP  same payload as CFG -> ACK, then dump
+//  0x09  PINS       ESP->host  pins[48] u8 (254 = expander, 255 = none),
+//                              active u64, out_capable u64, in_capable u64
+//  0x0A  GROUP      ESP->host  idx u8, mask u64, name[16]
+//  0x0B  GROUP_SET  host->ESP  same payload as GROUP -> ACK, then dump
+//  0x0C  NAME       ESP->host  channel u8, name[16]
+//  0x0D  NAME_SET   host->ESP  same payload as NAME -> ACK, then dump
+//  0x0E  CFG_END    ESP->host  cfg_rev u16   (marks the end of a dump)
+//  0x0F  RULE       ESP->host  idx u8, gated u64, req_in u64, req_out u64
+//  0x10  RULE_SET   host->ESP  same payload as RULE -> ACK, then dump
+//
+// A dump = CFG, PINS, 8x GROUP, 8x RULE, 48x NAME, CFG_END. The ESP sends it by itself
+// whenever the link comes up (first valid frame after boot or after >1 s of
+// silence) and whenever configuration or expander presence changes.
+//
+// ACK result: 0 ok, 1 bad request, 2 forbidden (group exclusivity), 3 target
+// offline (expander missing/failed, or I2C write failed -> outputs forced safe),
+// 4 interlock rule not satisfied (see Rules)
+//
+// STATUS flags: bit0 outputs forced safe (boot/watchdog/I2C fault, cleared by
+//   next successful SET), bit1 native bank active, bit3 running on default
+//   config, bit4 expander fault (configured but not answering),
+//   bit5 OUT expander ok, bit6 IN expander ok, bit2 the last forced-safe was
+//   caused by an interlock rule (cleared by the next successful SET).
+//
+// Groups: up to 8 groups, each a set of OUTPUT channels of which AT MOST ONE
+// may be on. Enforced here, on every SET, config change and at boot.
+//
+// Rules: up to 8, each = a set of GATED outputs that may only be on while ALL
+// channels in req_in read active (inputs, after inversion + debounce; an input
+// that is unknown/offline counts as NOT active) and ALL channels in req_out are
+// on. Checked on every SET (ACK 4 if violated) and continuously: if a rule is
+// violated while its gated output is on (e.g. sensor A drops), ALL outputs go to
+// the safe state at once. The safe state itself is exempt, so no gated output may
+// be on in cfg.safe. Typical use: drill/saw eject valves require "spindle at
+// rest" (sensor A); slave cylinder C requires the tool-change output.
+// Mutual exclusion (saw eject vs drills, spindle down vs drills) = a group.
+
+#include <Arduino.h>
+#include <Preferences.h>
+#include <Wire.h>
+
+#define LINK_IS_USB 1          // 1 = Serial (USB-CDC or the UART/CH343 port)
+#if LINK_IS_USB
+#define LINK Serial
+#else
+#define LINK Serial1           // RS-422 transceiver on UART1
+static const uint8_t LINK_RX_PIN = 44;
+static const uint8_t LINK_TX_PIN = 43;
+#endif
+static const uint32_t LINK_BAUD = 115200;
+
+// I2C. Pins 8/9 are the DevKitC-1 defaults. They are NOT in PIN_MAP.
+static const uint8_t I2C_SDA = 8;
+static const uint8_t I2C_SCL = 9;
+static const uint32_t I2C_HZ = 400000;
+
+// 0 = strapping pins (GPIO0/3/45/46) can only be inputs.
+#define ALLOW_STRAPPING_OUTPUTS 0
+
+static const uint8_t NUM_CH = 48;
+static const uint8_t NATIVE_CH = 32;
+static const uint8_t PCF_OUT_BASE = 32;
+static const uint8_t PCF_IN_BASE = 40;
+static const uint8_t PIN_NONE = 255;
+static const uint8_t PIN_EXP = 254;
+static const uint8_t NUM_GROUPS = 8;
+static const uint8_t NUM_RULES = 8;
+static const uint8_t NAME_LEN = 16;     // 15 chars + NUL
+
+// ESP32-S3-DevKitC-1 N16R8 (quad flash, octal PSRAM):
+//   not usable: 26..32 flash, 33..37 octal PSRAM/flash lines (35..37 not on
+//   the header), 19/20 native USB, 43/44 UART0 (kept free for the RS-422 link),
+//   8/9 I2C, 48 onboard RGB LED.
+//   strapping pins GPIO0/3/45/46 are offered as input-only channels 22..25.
+static const uint8_t PIN_MAP[NUM_CH] = {
+    1, 2, 4, 5, 6, 7, 10, 11,            // ch0..7
+    12, 13, 14, 15, 16, 17, 18, 21,      // ch8..15
+    38, 39, 40, 41, 42, 47,              // ch16..21
+    0, 3, 45, 46,                        // ch22..25 strapping (input only)
+    255, 255, 255, 255, 255, 255,        // ch26..31 spare
+    PIN_EXP, PIN_EXP, PIN_EXP, PIN_EXP, PIN_EXP, PIN_EXP, PIN_EXP, PIN_EXP,
+    PIN_EXP, PIN_EXP, PIN_EXP, PIN_EXP, PIN_EXP, PIN_EXP, PIN_EXP, PIN_EXP
+};
+
+static const uint64_t ALL_MASK = (1ULL << 48) - 1;
+static const uint64_t NATIVE_MASK = 0xFFFFFFFFULL;
+static const uint64_t PCF_OUT_MASK = 0xFFULL << PCF_OUT_BASE;
+static const uint64_t PCF_IN_MASK = 0xFFULL << PCF_IN_BASE;
+static const uint64_t STRAP_MASK = 0xFULL << 22;
+
+static const uint32_t WATCHDOG_MS = 500;       // 0 disables host-loss watchdog
+static const uint32_t LINK_TIMEOUT_MS = 1000;
+static const uint32_t STATUS_PERIOD_MS = 20;
+static const uint32_t INPUT_PERIOD_MS = 5;
+static const uint32_t PCF_REFRESH_MS = 100;
+static const uint32_t PCF_PROBE_MS = 1000;
+static const uint8_t DEBOUNCE_SAMPLES = 3;
+
+enum FrameType {
+    T_STATUS = 1, T_SET = 2, T_ACK = 3, T_HEART = 4, T_DIAG = 5,
+    T_CFG_GET = 6, T_CFG = 7, T_CFG_SET = 8, T_PINS = 9,
+    T_GROUP = 10, T_GROUP_SET = 11, T_NAME = 12, T_NAME_SET = 13,
+    T_CFG_END = 14, T_RULE = 15, T_RULE_SET = 16
+};
+
+// ---------------------------------------------------------------------
+// Config / state
+// ---------------------------------------------------------------------
+struct DeviceConfig {
+    uint64_t dir;      // bit set = output (PCF OUT bank always set)
+    uint64_t safe;     // output state when host lost / boot / fault
+    uint64_t inv;      // bit set = inverted (outputs: active-low, inputs: NC logic)
+    uint8_t addrOut;   // 0 = not fitted
+    uint8_t addrIn;    // 0 = not fitted
+    uint16_t diagMs;   // 0 = no DIAG frames
+};
+
+struct Group {
+    uint64_t mask;
+    char name[NAME_LEN];
+};
+
+struct Rule {
+    uint64_t gated;    // outputs restricted by this rule (0 = rule unused)
+    uint64_t reqIn;    // inputs that must all be active
+    uint64_t reqOut;   // outputs that must all be on
+};
+
+#define NV_MAGIC 0xC7
+
+// PCF8574 pins power up HIGH, so the OUT bank defaults to active-low
+// (inv set): "off" = pin high = identical to the power-up state.
+static const DeviceConfig CFG_DEFAULT = {
+    PCF_OUT_MASK, 0, PCF_OUT_MASK, 0x20, 0x21, 1000
+};
+
+static DeviceConfig cfg = CFG_DEFAULT;
+static bool cfgDefaults = true;
+static Group groups[NUM_GROUPS];
+static Rule rules[NUM_RULES];
+static char names[NUM_CH][NAME_LEN];
+static uint16_t cfgRev = 0;
+
+static uint64_t nativeMask = 0;       // native channels with an allowed pin
+static bool pcfOutOk = false;
+static bool pcfInOk = false;
+
+static uint64_t outMask = 0;
+static uint64_t inStable = 0;
+static uint64_t inCand = 0;
+static uint8_t inCount = 0;
+
+static bool forcedSafe = true;
+static bool ruleTrip = false;         // last forced-safe came from a rule
+static uint8_t bootCount = 0;
+
+static uint16_t txSeq = 0, rxOk = 0, rxBad = 0, rxOvf = 0, wdTrips = 0, i2cErr = 0;
+static uint32_t lastValidRx = 0, lastStatus = 0, lastDiag = 0, lastIn = 0;
+static uint32_t lastPcfRefresh = 0, lastProbe = 0;
+static bool rxEver = false, linkUp = false;
+static int16_t dumpIdx = -1;          // -1 idle, else next dump frame to send
+
+// ---------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------
+static inline void put16(uint8_t *p, uint16_t v) { p[0] = v; p[1] = v >> 8; }
+static inline void put32(uint8_t *p, uint32_t v) {
+    p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24;
+}
+static inline void put64(uint8_t *p, uint64_t v) {
+    put32(p, (uint32_t)v); put32(p + 4, (uint32_t)(v >> 32));
+}
+static inline uint16_t get16(const uint8_t *p) { return p[0] | (p[1] << 8); }
+static inline uint32_t get32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static inline uint64_t get64(const uint8_t *p) {
+    return (uint64_t)get32(p) | ((uint64_t)get32(p + 4) << 32);
+}
+
+static uint16_t crc16(const uint8_t *d, size_t n) {
+    uint16_t crc = 0xFFFF;
+    while (n--) {
+        crc ^= (uint16_t)(*d++) << 8;
+        for (int i = 0; i < 8; i++)
+            crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021) : (uint16_t)(crc << 1);
+    }
+    return crc;
+}
+
+static size_t cobsEncode(const uint8_t *in, size_t len, uint8_t *out) {
+    size_t ci = 0, o = 1;
+    uint8_t code = 1;
+    for (size_t i = 0; i < len; i++) {
+        if (in[i] == 0) {
+            out[ci] = code; ci = o++; code = 1;
+        } else {
+            out[o++] = in[i];
+            if (++code == 0xFF) { out[ci] = code; ci = o++; code = 1; }
+        }
+    }
+    out[ci] = code;
+    return o;
+}
+
+// Returns decoded length or -1. Never writes past out[cap-1].
+static int cobsDecode(const uint8_t *in, size_t len, uint8_t *out, size_t cap) {
+    size_t i = 0, o = 0;
+    while (i < len) {
+        uint8_t code = in[i];
+        if (code == 0 || i + code > len) return -1;
+        if (o + (code - 1) > cap) return -1;
+        for (uint8_t j = 1; j < code; j++) out[o++] = in[i + j];
+        i += code;
+        if (code != 0xFF && i < len) {
+            if (o >= cap) return -1;
+            out[o++] = 0;
+        }
+    }
+    return (int)o;
+}
+
+static inline int popc64(uint64_t v) { return __builtin_popcountll(v); }
+
+// ---------------------------------------------------------------------
+// Pin policy
+// ---------------------------------------------------------------------
+static bool pinAllowed(uint8_t pin) {
+    if (pin >= PIN_EXP) return false;
+    if (pin > 48) return false;
+    if (pin >= 22 && pin <= 37) return false;      // 22..25 n/a, 26..37 flash/PSRAM
+    if (pin == 19 || pin == 20) return false;      // native USB
+    if (pin == I2C_SDA || pin == I2C_SCL) return false;
+#if !LINK_IS_USB
+    if (pin == LINK_RX_PIN || pin == LINK_TX_PIN) return false;
+#endif
+    return true;
+}
+
+static uint64_t buildNativeMask() {
+    uint64_t m = 0;
+    for (uint8_t ch = 0; ch < NATIVE_CH; ch++)
+        if (pinAllowed(PIN_MAP[ch])) m |= (1ULL << ch);
+    return m;
+}
+
+static uint64_t nativeOutCapable() {
+    uint64_t m = nativeMask;
+    if (!ALLOW_STRAPPING_OUTPUTS) m &= ~STRAP_MASK;
+    return m;
+}
+static uint64_t outCapable() { return nativeOutCapable() | PCF_OUT_MASK; }
+static uint64_t inCapable() { return nativeMask | PCF_IN_MASK; }
+
+static uint64_t activeMask() {
+    return nativeMask | (pcfOutOk ? PCF_OUT_MASK : 0) | (pcfInOk ? PCF_IN_MASK : 0);
+}
+
+// ---------------------------------------------------------------------
+// Names / groups
+// ---------------------------------------------------------------------
+// Normalises to upper case and validates [A-Z_][A-Z0-9_]{0,14}. Empty is ok.
+static bool normName(const uint8_t *in, char *out) {
+    char tmp[NAME_LEN];
+    memset(tmp, 0, sizeof(tmp));
+    size_t n = 0;
+    for (; n < NAME_LEN && in[n]; n++) tmp[n] = (char)in[n];
+    if (n >= NAME_LEN) return false;                // no NUL terminator
+    for (size_t i = 0; i < n; i++) {
+        char c = tmp[i];
+        if (c >= 'a' && c <= 'z') c -= 32;
+        bool ok = (c >= 'A' && c <= 'Z') || c == '_' || (c >= '0' && c <= '9' && i > 0);
+        if (!ok) return false;
+        tmp[i] = c;
+    }
+    memcpy(out, tmp, NAME_LEN);
+    return true;
+}
+
+static bool nameTaken(const char *nm, int exceptCh) {
+    if (!nm[0]) return false;
+    for (int i = 0; i < NUM_CH; i++)
+        if (i != exceptCh && strncmp(names[i], nm, NAME_LEN) == 0) return true;
+    return false;
+}
+
+static bool groupNameTaken(const char *nm, int exceptIdx) {
+    if (!nm[0]) return false;
+    for (int i = 0; i < NUM_GROUPS; i++)
+        if (i != exceptIdx && strncmp(groups[i].name, nm, NAME_LEN) == 0) return true;
+    return false;
+}
+
+static bool groupsOk(uint64_t m) {
+    for (uint8_t g = 0; g < NUM_GROUPS; g++)
+        if (groups[g].mask && popc64(m & groups[g].mask) > 1) return false;
+    return true;
+}
+
+// ---------------------------------------------------------------------
+// Interlock rules
+// ---------------------------------------------------------------------
+// true if no rule is violated for outputs `out` with the inputs `in`.
+static bool rulesOk(uint64_t out, uint64_t in) {
+    for (uint8_t r = 0; r < NUM_RULES; r++) {
+        const Rule &q = rules[r];
+        if (!q.gated || !(out & q.gated)) continue;
+        if ((in & q.reqIn) != q.reqIn) return false;
+        if ((out & q.reqOut) != q.reqOut) return false;
+    }
+    return true;
+}
+
+// no gated output may be on in the safe state (the safe state is exempt)
+static bool safeOkForRules(uint64_t safe) {
+    for (uint8_t r = 0; r < NUM_RULES; r++)
+        if (rules[r].gated & safe) return false;
+    return true;
+}
+
+// keep rule masks consistent with a direction mask: gated/req_out must be
+// outputs, req_in must be input-capable inputs.
+static void clipRules(uint64_t dir) {
+    for (uint8_t r = 0; r < NUM_RULES; r++) {
+        Rule &q = rules[r];
+        q.gated &= dir;
+        q.reqOut &= dir;
+        q.reqIn &= ~dir & inCapable();
+        if (!q.gated) q.reqIn = q.reqOut = 0;
+    }
+}
+
+// ---------------------------------------------------------------------
+// Config pack / validation / NV
+// ---------------------------------------------------------------------
+static void cfgPack(const DeviceConfig &c, uint8_t *p) {
+    put64(p, c.dir); put64(p + 8, c.safe); put64(p + 16, c.inv);
+    p[24] = c.addrOut; p[25] = c.addrIn; put16(p + 26, c.diagMs);
+}
+static void cfgUnpack(const uint8_t *p, DeviceConfig &c) {
+    c.dir = get64(p); c.safe = get64(p + 8); c.inv = get64(p + 16);
+    c.addrOut = p[24]; c.addrIn = p[25]; c.diagMs = get16(p + 26);
+}
+
+static bool validAddr(uint8_t a) {
+    if (a == 0) return true;                       // not fitted
+    return (a >= 0x20 && a <= 0x27) || (a >= 0x38 && a <= 0x3F);
+}
+
+static bool cfgValid(const DeviceConfig &c) {
+    if ((c.dir | c.safe | c.inv) & ~ALL_MASK) return false;
+    if (!validAddr(c.addrOut) || !validAddr(c.addrIn)) return false;
+    if (c.addrOut && c.addrOut == c.addrIn) return false;
+    if (c.diagMs != 0 && (c.diagMs < 100 || c.diagMs > 60000)) return false;
+    return true;
+}
+
+static void sanitizeConfig(DeviceConfig &c) {
+    c.dir = (c.dir & nativeOutCapable()) | PCF_OUT_MASK;
+    c.safe &= c.dir;
+    c.inv &= (nativeMask | PCF_OUT_MASK | PCF_IN_MASK);
+}
+
+static void sanitizeGroups() {
+    for (uint8_t g = 0; g < NUM_GROUPS; g++) groups[g].mask &= cfg.dir;
+}
+
+static void saveCfg() {
+    uint8_t nv[1 + 28 + 2];
+    nv[0] = NV_MAGIC;
+    cfgPack(cfg, nv + 1);
+    put16(nv + 29, crc16(nv, 29));
+    Preferences prefs;
+    prefs.begin("remote_io", false);
+    prefs.putBytes("cfg", nv, sizeof(nv));
+    prefs.end();
+}
+
+static void saveGroups() {
+    uint8_t nv[1 + NUM_GROUPS * (8 + NAME_LEN) + 2];
+    size_t k = 0;
+    nv[k++] = NV_MAGIC;
+    for (uint8_t g = 0; g < NUM_GROUPS; g++) {
+        put64(nv + k, groups[g].mask); k += 8;
+        memcpy(nv + k, groups[g].name, NAME_LEN); k += NAME_LEN;
+    }
+    put16(nv + k, crc16(nv, k));
+    Preferences prefs;
+    prefs.begin("remote_io", false);
+    prefs.putBytes("grp", nv, k + 2);
+    prefs.end();
+}
+
+static void saveRules() {
+    uint8_t nv[1 + NUM_RULES * 24 + 2];
+    size_t k = 0;
+    nv[k++] = NV_MAGIC;
+    for (uint8_t r = 0; r < NUM_RULES; r++) {
+        put64(nv + k, rules[r].gated); k += 8;
+        put64(nv + k, rules[r].reqIn); k += 8;
+        put64(nv + k, rules[r].reqOut); k += 8;
+    }
+    put16(nv + k, crc16(nv, k));
+    Preferences prefs;
+    prefs.begin("remote_io", false);
+    prefs.putBytes("rul", nv, k + 2);
+    prefs.end();
+}
+
+static void saveNames() {
+    uint8_t nv[1 + NUM_CH * NAME_LEN + 2];
+    size_t k = 0;
+    nv[k++] = NV_MAGIC;
+    for (uint8_t i = 0; i < NUM_CH; i++) { memcpy(nv + k, names[i], NAME_LEN); k += NAME_LEN; }
+    put16(nv + k, crc16(nv, k));
+    Preferences prefs;
+    prefs.begin("remote_io", false);
+    prefs.putBytes("nam", nv, k + 2);
+    prefs.end();
+}
+
+static void loadNv(Preferences &prefs) {
+    uint8_t nv[1 + NUM_CH * NAME_LEN + 2];
+
+    size_t n = 1 + 28 + 2;
+    if (prefs.getBytesLength("cfg") == n && prefs.getBytes("cfg", nv, n) == n &&
+        nv[0] == NV_MAGIC && crc16(nv, n - 2) == get16(nv + n - 2)) {
+        DeviceConfig c;
+        cfgUnpack(nv + 1, c);
+        if (cfgValid(c)) { sanitizeConfig(c); cfg = c; cfgDefaults = false; }
+    }
+
+    n = 1 + NUM_GROUPS * (8 + NAME_LEN) + 2;
+    if (prefs.getBytesLength("grp") == n && prefs.getBytes("grp", nv, n) == n &&
+        nv[0] == NV_MAGIC && crc16(nv, n - 2) == get16(nv + n - 2)) {
+        size_t k = 1;
+        for (uint8_t g = 0; g < NUM_GROUPS; g++) {
+            groups[g].mask = get64(nv + k); k += 8;
+            memcpy(groups[g].name, nv + k, NAME_LEN); k += NAME_LEN;
+            groups[g].name[NAME_LEN - 1] = 0;
+        }
+    }
+
+    n = 1 + NUM_RULES * 24 + 2;
+    if (prefs.getBytesLength("rul") == n && prefs.getBytes("rul", nv, n) == n &&
+        nv[0] == NV_MAGIC && crc16(nv, n - 2) == get16(nv + n - 2)) {
+        size_t k = 1;
+        for (uint8_t r = 0; r < NUM_RULES; r++) {
+            rules[r].gated = get64(nv + k); k += 8;
+            rules[r].reqIn = get64(nv + k); k += 8;
+            rules[r].reqOut = get64(nv + k); k += 8;
+        }
+    }
+
+    n = 1 + NUM_CH * NAME_LEN + 2;
+    if (prefs.getBytesLength("nam") == n && prefs.getBytes("nam", nv, n) == n &&
+        nv[0] == NV_MAGIC && crc16(nv, n - 2) == get16(nv + n - 2)) {
+        for (uint8_t i = 0; i < NUM_CH; i++) {
+            memcpy(names[i], nv + 1 + i * NAME_LEN, NAME_LEN);
+            names[i][NAME_LEN - 1] = 0;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
+// TX
+// ---------------------------------------------------------------------
+static void sendFrame(uint8_t type, uint16_t seq, const uint8_t *pl, size_t n) {
+    uint8_t body[128];
+    uint8_t enc[160];
+    size_t k = 0;
+    body[k++] = type;
+    body[k++] = seq & 0xFF;
+    body[k++] = seq >> 8;
+    for (size_t i = 0; i < n; i++) body[k++] = pl[i];
+    uint16_t c = crc16(body, k);
+    body[k++] = c & 0xFF;
+    body[k++] = c >> 8;
+    size_t e = cobsEncode(body, k, enc);
+    enc[e++] = 0x00;
+    LINK.write(enc, e);
+}
+
+static uint8_t flagsByte() {
+    uint8_t f = 0;
+    if (forcedSafe) f |= 0x01;
+    if (ruleTrip) f |= 0x04;
+    if (nativeMask) f |= 0x02;
+    if (cfgDefaults) f |= 0x08;
+    if ((cfg.addrOut && !pcfOutOk) || (cfg.addrIn && !pcfInOk)) f |= 0x10;
+    if (pcfOutOk) f |= 0x20;
+    if (pcfInOk) f |= 0x40;
+    return f;
+}
+
+static void sendStatus() {
+    uint8_t p[18];
+    put64(p, inStable & ~cfg.dir & ALL_MASK);
+    put64(p + 8, outMask & cfg.dir);
+    p[16] = flagsByte();
+    p[17] = bootCount;
+    sendFrame(T_STATUS, ++txSeq, p, sizeof(p));
+}
+static void sendAck(uint16_t ackSeq, uint8_t result) {
+    uint8_t p[3];
+    put16(p, ackSeq); p[2] = result;
+    sendFrame(T_ACK, ++txSeq, p, sizeof(p));
+}
+static void sendCfg() {
+    uint8_t p[28];
+    cfgPack(cfg, p);
+    sendFrame(T_CFG, ++txSeq, p, sizeof(p));
+}
+static void sendPins() {
+    uint8_t p[72];
+    for (uint8_t i = 0; i < NUM_CH; i++) p[i] = PIN_MAP[i];
+    put64(p + 48, activeMask());
+    put64(p + 56, outCapable());
+    put64(p + 64, inCapable());
+    sendFrame(T_PINS, ++txSeq, p, sizeof(p));
+}
+static void sendGroup(uint8_t g) {
+    uint8_t p[1 + 8 + NAME_LEN];
+    p[0] = g;
+    put64(p + 1, groups[g].mask);
+    memcpy(p + 9, groups[g].name, NAME_LEN);
+    sendFrame(T_GROUP, ++txSeq, p, sizeof(p));
+}
+static void sendRule(uint8_t r) {
+    uint8_t p[1 + 24];
+    p[0] = r;
+    put64(p + 1, rules[r].gated);
+    put64(p + 9, rules[r].reqIn);
+    put64(p + 17, rules[r].reqOut);
+    sendFrame(T_RULE, ++txSeq, p, sizeof(p));
+}
+static void sendName(uint8_t ch) {
+    uint8_t p[1 + NAME_LEN];
+    p[0] = ch;
+    memcpy(p + 1, names[ch], NAME_LEN);
+    sendFrame(T_NAME, ++txSeq, p, sizeof(p));
+}
+static void sendCfgEnd() {
+    uint8_t p[2];
+    put16(p, cfgRev);
+    sendFrame(T_CFG_END, ++txSeq, p, sizeof(p));
+}
+static void sendDiag() {
+    uint8_t p[14];
+    put32(p, millis());
+    put16(p + 4, rxOk); put16(p + 6, rxBad); put16(p + 8, rxOvf);
+    put16(p + 10, wdTrips); put16(p + 12, i2cErr);
+    sendFrame(T_DIAG, ++txSeq, p, sizeof(p));
+}
+
+static void pumpDump() {
+    for (int k = 0; k < 3 && dumpIdx >= 0; k++) {
+        int i = dumpIdx;
+        if (i == 0) sendCfg();
+        else if (i == 1) sendPins();
+        else if (i < 2 + NUM_GROUPS) sendGroup(i - 2);
+        else if (i < 2 + NUM_GROUPS + NUM_RULES) sendRule(i - 2 - NUM_GROUPS);
+        else if (i < 2 + NUM_GROUPS + NUM_RULES + NUM_CH) sendName(i - 2 - NUM_GROUPS - NUM_RULES);
+        else { sendCfgEnd(); dumpIdx = -1; return; }
+        dumpIdx++;
+    }
+}
+
+// ---------------------------------------------------------------------
+// I2C expanders
+// ---------------------------------------------------------------------
+static bool i2cProbe(uint8_t a) {
+    if (!a) return false;
+    Wire.beginTransmission(a);
+    return Wire.endTransmission() == 0;
+}
+static bool pcfWrite(uint8_t a, uint8_t v) {
+    Wire.beginTransmission(a);
+    Wire.write(v);
+    return Wire.endTransmission() == 0;
+}
+static bool pcfRead(uint8_t a, uint8_t &v) {
+    if (Wire.requestFrom((uint16_t)a, (size_t)1, true) != 1) return false;
+    v = Wire.read();
+    return true;
+}
+
+static void expanderChanged() { dumpIdx = 0; }
+
+// ---------------------------------------------------------------------
+// Outputs / inputs
+// ---------------------------------------------------------------------
+static inline bool physLevel(uint8_t ch) {
+    return ((outMask >> ch) & 1) != ((cfg.inv >> ch) & 1);
+}
+
+static void writeNative() {
+    for (uint8_t ch = 0; ch < NATIVE_CH; ch++) {
+        if (!((cfg.dir >> ch) & 1)) continue;
+        uint8_t pin = PIN_MAP[ch];
+        if (!pinAllowed(pin)) continue;
+        digitalWrite(pin, physLevel(ch) ? HIGH : LOW);
+    }
+}
+
+static bool writePcfOut() {
+    if (!pcfOutOk) return true;                    // absent: nothing to write
+    uint8_t v = 0;
+    for (uint8_t i = 0; i < 8; i++)
+        if (physLevel(PCF_OUT_BASE + i)) v |= (1 << i);
+    if (pcfWrite(cfg.addrOut, v)) return true;
+    pcfOutOk = false;
+    i2cErr++;
+    expanderChanged();
+    return false;
+}
+
+static bool writeAll() {
+    writeNative();
+    return writePcfOut();
+}
+
+// Turns outputs that go off first, then the new ones. Returns false if an
+// I2C write failed.
+static bool applyOutputs(uint64_t next) {
+    bool ok = true;
+    uint64_t both = outMask & next;
+    if (both != outMask) { outMask = both; ok = writeAll() && ok; }
+    outMask = next;
+    ok = writeAll() && ok;
+    return ok;
+}
+
+static void forceSafe() {
+    outMask = cfg.safe & cfg.dir;
+    writeAll();
+    forcedSafe = true;
+}
+
+static void applyConfig() {
+    sanitizeConfig(cfg);
+    sanitizeGroups();
+    clipRules(cfg.dir);
+    outMask = cfg.safe & cfg.dir;
+    if (!groupsOk(outMask) || !safeOkForRules(outMask)) { cfg.safe = 0; outMask = 0; }
+
+    for (uint8_t ch = 0; ch < NATIVE_CH; ch++) {
+        uint8_t pin = PIN_MAP[ch];
+        if (!pinAllowed(pin)) continue;
+        if ((cfg.dir >> ch) & 1) {
+            digitalWrite(pin, physLevel(ch) ? HIGH : LOW);
+            pinMode(pin, OUTPUT);
+        } else {
+            pinMode(pin, INPUT_PULLUP);
+        }
+    }
+    writePcfOut();
+    if (pcfInOk) {
+        if (!pcfWrite(cfg.addrIn, 0xFF)) { pcfInOk = false; i2cErr++; }
+    }
+    inStable = 0; inCand = 0; inCount = 0;
+    forcedSafe = true;
+    ruleTrip = false;
+}
+
+static void serviceInputs() {
+    uint64_t raw = 0;
+    for (uint8_t ch = 0; ch < NATIVE_CH; ch++) {
+        if ((cfg.dir >> ch) & 1) continue;
+        uint8_t pin = PIN_MAP[ch];
+        if (!pinAllowed(pin)) continue;
+        if (digitalRead(pin)) raw |= (1ULL << ch);
+    }
+    if (pcfInOk) {
+        uint8_t v;
+        if (pcfRead(cfg.addrIn, v)) {
+            raw |= (uint64_t)v << PCF_IN_BASE;
+        } else {
+            pcfInOk = false; i2cErr++;
+            inStable &= ~PCF_IN_MASK; inCand &= ~PCF_IN_MASK;
+            expanderChanged();
+        }
+    }
+    raw ^= cfg.inv & ~cfg.dir & activeMask();
+
+    if (raw == inCand) { if (inCount < DEBOUNCE_SAMPLES) inCount++; }
+    else { inCand = raw; inCount = 1; }
+    if (inCount >= DEBOUNCE_SAMPLES) inStable = inCand;
+}
+
+static void serviceExpanders(uint32_t now) {
+    if (pcfOutOk && now - lastPcfRefresh >= PCF_REFRESH_MS) {
+        lastPcfRefresh = now;
+        if (!writePcfOut()) forceSafe();            // failed -> everything safe
+    }
+    if (now - lastProbe >= PCF_PROBE_MS) {
+        lastProbe = now;
+        bool changed = false;
+        if (cfg.addrOut && !pcfOutOk && i2cProbe(cfg.addrOut)) {
+            pcfOutOk = true;
+            if (writePcfOut()) changed = true; else pcfOutOk = false;
+        }
+        if (cfg.addrIn && !pcfInOk && i2cProbe(cfg.addrIn)) {
+            pcfInOk = pcfWrite(cfg.addrIn, 0xFF);
+            if (pcfInOk) changed = true;
+        }
+        if (changed) expanderChanged();
+    }
+}
+
+// ---------------------------------------------------------------------
+// RX
+// ---------------------------------------------------------------------
+static void configChanged() { cfgRev++; dumpIdx = 0; }
+
+static void handleFrame(const uint8_t *raw, size_t len) {
+    uint8_t b[96];
+    int n = cobsDecode(raw, len, b, sizeof(b));
+    if (n < 5) { rxBad++; return; }
+    if (crc16(b, n - 2) != get16(b + n - 2)) { rxBad++; return; }
+
+    uint8_t type = b[0];
+    uint16_t seq = get16(b + 1);
+    const uint8_t *pl = b + 3;
+    int pn = n - 5;
+
+    rxOk++;
+    lastValidRx = millis();
+    rxEver = true;
+
+    if (type == T_HEART) return;
+    if (type == T_CFG_GET) { dumpIdx = 0; return; }
+
+    if (type == T_CFG_SET) {
+        uint8_t result = 1;
+        if (pn == 28) {
+            DeviceConfig c;
+            cfgUnpack(pl, c);
+            if (cfgValid(c)) {
+                sanitizeConfig(c);
+                // new dir may drop channels out of the groups: check against the
+                // groups as they would be after sanitising
+                Group saved[NUM_GROUPS];
+                Rule savedR[NUM_RULES];
+                memcpy(saved, groups, sizeof(groups));
+                memcpy(savedR, rules, sizeof(rules));
+                for (uint8_t g = 0; g < NUM_GROUPS; g++) groups[g].mask &= c.dir;
+                clipRules(c.dir);
+                if (groupsOk(c.safe) && safeOkForRules(c.safe)) {
+                    cfg = c; cfgDefaults = false;
+                    saveCfg();
+                    if (memcmp(saved, groups, sizeof(groups)) != 0) saveGroups();
+                    if (memcmp(savedR, rules, sizeof(rules)) != 0) saveRules();
+                    applyConfig();
+                    configChanged();
+                    result = 0;
+                } else {
+                    memcpy(groups, saved, sizeof(groups));
+                    memcpy(rules, savedR, sizeof(rules));
+                    result = 2;
+                }
+            }
+        }
+        sendAck(seq, result);
+        return;
+    }
+
+    if (type == T_GROUP_SET) {
+        uint8_t result = 1;
+        if (pn == 1 + 8 + NAME_LEN && pl[0] < NUM_GROUPS) {
+            uint8_t g = pl[0];
+            uint64_t mask = get64(pl + 1);
+            char nm[NAME_LEN];
+            if (!(mask & ~cfg.dir) && normName(pl + 9, nm) &&
+                !groupNameTaken(nm, g)) {
+                if (mask && (popc64(cfg.safe & mask) > 1 || popc64(outMask & mask) > 1)) {
+                    result = 2;
+                } else {
+                    groups[g].mask = mask;
+                    memcpy(groups[g].name, nm, NAME_LEN);
+                    saveGroups();
+                    configChanged();
+                    result = 0;
+                }
+            }
+        }
+        sendAck(seq, result);
+        return;
+    }
+
+    if (type == T_RULE_SET) {
+        uint8_t result = 1;
+        if (pn == 1 + 24 && pl[0] < NUM_RULES) {
+            uint8_t r = pl[0];
+            Rule q;
+            q.gated = get64(pl + 1);
+            q.reqIn = get64(pl + 9);
+            q.reqOut = get64(pl + 17);
+            bool empty = !q.gated && !q.reqIn && !q.reqOut;
+            bool valid = empty ||
+                (q.gated && !(q.gated & ~cfg.dir) && !(q.reqOut & ~cfg.dir) &&
+                 !(q.reqIn & (cfg.dir | ~inCapable())) && !(q.gated & q.reqOut));
+            if (valid) {
+                Rule old = rules[r];
+                rules[r] = q;
+                // the new rule must hold for the current outputs and the safe state
+                if (!empty && (!safeOkForRules(cfg.safe) || !rulesOk(outMask, inStable))) {
+                    rules[r] = old;
+                    result = 2;
+                } else {
+                    saveRules();
+                    configChanged();
+                    result = 0;
+                }
+            }
+        }
+        sendAck(seq, result);
+        return;
+    }
+
+    if (type == T_NAME_SET) {
+        uint8_t result = 1;
+        if (pn == 1 + NAME_LEN && pl[0] < NUM_CH) {
+            uint8_t ch = pl[0];
+            char nm[NAME_LEN];
+            if (normName(pl + 1, nm) && !nameTaken(nm, ch)) {
+                memcpy(names[ch], nm, NAME_LEN);
+                saveNames();
+                configChanged();
+                result = 0;
+            }
+        }
+        sendAck(seq, result);
+        return;
+    }
+
+    if (type != T_SET) return;
+
+    uint8_t result = 0;
+    if (pn != 16) {
+        result = 1;
+    } else {
+        uint64_t mask = get64(pl);
+        uint64_t value = get64(pl + 8);
+        if (mask & ~cfg.dir) {
+            result = 1;
+        } else if (mask & ~activeMask()) {
+            result = 3;                             // expander bank offline
+        } else {
+            uint64_t next = (outMask & ~mask) | (value & mask);
+            if (!groupsOk(next)) {
+                result = 2;
+            } else if (!rulesOk(next, inStable)) {
+                result = 4;
+            } else if (!applyOutputs(next)) {
+                forceSafe();
+                result = 3;
+            } else {
+                forcedSafe = false;
+                ruleTrip = false;
+            }
+        }
+    }
+    sendAck(seq, result);
+    sendStatus();
+}
+
+static void pollLink() {
+    static uint8_t buf[96];
+    static size_t n = 0;
+    static bool overflow = false;
+
+    while (LINK.available()) {
+        uint8_t c = LINK.read();
+        if (c == 0) {
+            if (overflow) rxOvf++;
+            else if (n) handleFrame(buf, n);
+            n = 0;
+            overflow = false;
+        } else if (n < sizeof(buf)) {
+            buf[n++] = c;
+        } else {
+            overflow = true;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
+// Arduino setup / loop
+// ---------------------------------------------------------------------
+void setup() {
+    nativeMask = buildNativeMask();
+    memset(groups, 0, sizeof(groups));
+    memset(rules, 0, sizeof(rules));
+    memset(names, 0, sizeof(names));
+    cfg = CFG_DEFAULT;
+    sanitizeConfig(cfg);
+
+    Preferences prefs;
+    prefs.begin("remote_io", false);
+    bootCount = prefs.getUChar("boot", 0) + 1;
+    prefs.putUChar("boot", bootCount);
+    loadNv(prefs);
+    prefs.end();
+
+    Wire.begin(I2C_SDA, I2C_SCL);
+    Wire.setClock(I2C_HZ);
+    Wire.setTimeOut(10);
+    pcfOutOk = i2cProbe(cfg.addrOut);
+    pcfInOk = i2cProbe(cfg.addrIn);
+
+    sanitizeGroups();
+    applyConfig();
+
+#if LINK_IS_USB
+    LINK.begin(LINK_BAUD);
+#else
+    LINK.begin(LINK_BAUD, SERIAL_8N1, LINK_RX_PIN, LINK_TX_PIN);
+#endif
+
+    uint32_t now = millis();
+    lastValidRx = lastStatus = lastDiag = lastIn = now;
+    lastPcfRefresh = lastProbe = now;
+}
+
+void loop() {
+    pollLink();
+    uint32_t now = millis();
+
+    bool up = rxEver && (now - lastValidRx) <= LINK_TIMEOUT_MS;
+    if (up && !linkUp) dumpIdx = 0;                 // push config on connect
+    linkUp = up;
+
+    if (now - lastIn >= INPUT_PERIOD_MS) {
+        lastIn = now;
+        serviceInputs();
+    }
+
+    if (WATCHDOG_MS != 0 && !forcedSafe && (now - lastValidRx) > WATCHDOG_MS) {
+        forceSafe();
+        wdTrips++;
+    }
+
+    // a rule violated while its gated output is on: everything to safe, at once
+    if (!forcedSafe && !rulesOk(outMask, inStable)) {
+        forceSafe();
+        ruleTrip = true;
+    }
+
+    serviceExpanders(now);
+    pumpDump();
+
+    if (now - lastStatus >= STATUS_PERIOD_MS) {
+        lastStatus = now;
+        sendStatus();
+    }
+    if (cfg.diagMs && now - lastDiag >= cfg.diagMs) {
+        lastDiag = now;
+        sendDiag();
+    }
+}
