@@ -65,16 +65,16 @@ export const DroPanel: React.FC<DroPanelProps> = ({
   ].filter(Boolean);
 
   return (
-    <section className="bg-[#151922] border border-slate-800 rounded-lg p-4 flex flex-col gap-3">
+    <section className="bg-[#151922] border border-slate-800 rounded-xl p-3 flex flex-col gap-2">
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold text-slate-100">Digital Readout</h2>
+        <h2 className="text-base font-semibold text-slate-100">Position</h2>
         <div className="flex items-center gap-1 bg-[#0e1117] border border-slate-800 rounded-md p-0.5">
           {WCS_LIST.map((wcs) => (
             <button
               key={wcs}
               type="button"
               onClick={() => onSelectWcs(wcs)}
-              className={`px-2 py-1 text-[11px] font-mono rounded transition-colors whitespace-nowrap shrink-0 ${
+              className={`px-2.5 py-2 text-xs font-mono rounded transition-colors whitespace-nowrap shrink-0 ${
                 telemetry.activeWcs === wcs
                   ? 'bg-sky-500/20 text-sky-300 font-semibold'
                   : 'text-slate-400 hover:text-slate-200'
@@ -91,16 +91,16 @@ export const DroPanel: React.FC<DroPanelProps> = ({
         {axes.map((ax) => (
           <div
             key={ax.key}
-            className="flex items-center justify-between px-3 py-2.5 gap-3"
+            className="flex items-center justify-between px-4 py-2 gap-3"
           >
             <div className="flex items-center gap-2.5 min-w-0">
-              <span className={`font-mono text-base font-bold w-5 ${ax.accent}`}>{ax.key}</span>
+              <span className={`font-mono text-3xl font-bold w-8 ${ax.accent}`}>{ax.key}</span>
               <div className="flex flex-col">
-                <span className="font-mono text-lg font-semibold text-slate-100 leading-tight">
+                <span className="font-mono text-4xl 2xl:text-5xl font-semibold text-slate-50 leading-none tabular-nums tracking-tight">
                   {ax.work >= 0 ? ' ' : ''}
                   {ax.work.toFixed(3)}
                 </span>
-                <span className="font-mono text-[11px] text-slate-500">
+                <span className="font-mono text-xs text-slate-500 mt-1">
                   MCS {ax.machine.toFixed(2)} mm · {ax.homed ? 'Homed' : 'Unhomed'}
                 </span>
               </div>
@@ -110,7 +110,7 @@ export const DroPanel: React.FC<DroPanelProps> = ({
               type="button"
               onClick={() => onZeroAxis(ax.key)}
               disabled={telemetry.isJobRunning}
-              className="px-2.5 py-1.5 text-xs font-medium text-slate-300 bg-[#1a202c] hover:bg-slate-700/70 disabled:opacity-40 disabled:pointer-events-none border border-slate-700/80 rounded transition-colors whitespace-nowrap shrink-0"
+              className="h-12 px-4 text-sm font-semibold text-slate-200 bg-[#1a202c] hover:bg-slate-700/70 disabled:opacity-40 disabled:pointer-events-none border border-slate-700/80 rounded transition-colors whitespace-nowrap shrink-0"
               title={`Set ${telemetry.activeWcs} ${ax.key} = 0`}
             >
               Zero {ax.key}
@@ -141,7 +141,7 @@ export const DroPanel: React.FC<DroPanelProps> = ({
             type="button"
             onClick={() => onZeroAxis('XY')}
             disabled={telemetry.isJobRunning}
-            className="px-2.5 py-1.5 text-xs font-medium text-slate-200 bg-[#1a202c] hover:bg-slate-700/70 disabled:opacity-40 border border-slate-700 rounded transition-colors whitespace-nowrap shrink-0"
+            className="h-11 px-3 text-sm font-medium text-slate-200 bg-[#1a202c] hover:bg-slate-700/70 disabled:opacity-40 border border-slate-700 rounded transition-colors whitespace-nowrap shrink-0"
           >
             Zero XY
           </button>
@@ -149,14 +149,14 @@ export const DroPanel: React.FC<DroPanelProps> = ({
             type="button"
             onClick={() => onZeroAxis('ALL')}
             disabled={telemetry.isJobRunning}
-            className="px-2.5 py-1.5 text-xs font-medium text-slate-200 bg-[#1a202c] hover:bg-slate-700/70 disabled:opacity-40 border border-slate-700 rounded transition-colors whitespace-nowrap shrink-0"
+            className="h-11 px-3 text-sm font-medium text-slate-200 bg-[#1a202c] hover:bg-slate-700/70 disabled:opacity-40 border border-slate-700 rounded transition-colors whitespace-nowrap shrink-0"
           >
             Zero XYZ
           </button>
         </div>
 
         <div className="flex items-center gap-3 text-xs font-mono text-slate-300">
-          <span>
+          <span className="whitespace-nowrap">
             F <strong className="text-slate-100">{Math.round(telemetry.liveVelocity)}</strong> mm/m
           </span>
           <span className="text-slate-600" aria-hidden="true">

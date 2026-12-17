@@ -38,3 +38,48 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(148, 163, 184, 0.38);
 }
+
+/* Override sliders: tall hit area and a large thumb for touchscreens */
+input[type='range'].touch-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 2.75rem;
+  background: transparent;
+  color: #0ea5e9;
+}
+
+input[type='range'].touch-range.accent-emerald-500 {
+  color: #10b981;
+}
+
+input[type='range'].touch-range::-webkit-slider-runnable-track {
+  height: 0.5rem;
+  border-radius: 9999px;
+  background: #1e2532;
+}
+
+input[type='range'].touch-range::-moz-range-track {
+  height: 0.5rem;
+  border-radius: 9999px;
+  background: #1e2532;
+}
+
+input[type='range'].touch-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 1.75rem;
+  height: 1.75rem;
+  margin-top: -0.625rem;
+  border-radius: 9999px;
+  background: currentColor;
+  border: 3px solid #0e1116;
+  box-shadow: 0 0 0 2px currentColor;
+}
+
+input[type='range'].touch-range::-moz-range-thumb {
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 9999px;
+  background: currentColor;
+  border: 3px solid #0e1116;
+  box-shadow: 0 0 0 2px currentColor;
+}

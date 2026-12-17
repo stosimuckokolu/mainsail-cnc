@@ -130,7 +130,7 @@ export const MachineConfigView: React.FC<MachineConfigViewProps> = ({
           </div>
           <button
             type="submit"
-            className="px-4 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-500 rounded-md flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            className="h-11 px-4 text-sm font-semibold text-white bg-sky-600 hover:bg-sky-500 rounded-md flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
           >
             <Save className="w-3.5 h-3.5" />
             Save Settings
@@ -154,7 +154,7 @@ export const MachineConfigView: React.FC<MachineConfigViewProps> = ({
                 key={opt.id}
                 type="button"
                 onClick={() => setDraft({ ...draft, controllerArch: opt.id })}
-                className={`px-3 py-2 text-xs font-medium rounded-md border text-left transition-colors ${
+                className={`h-11 px-4 text-sm font-medium rounded-md border text-left transition-colors ${
                   draft.controllerArch === opt.id
                     ? 'bg-sky-600/20 border-sky-500 text-sky-200'
                     : 'bg-[#10131b] border-slate-800 text-slate-400 hover:text-slate-200'
@@ -173,7 +173,7 @@ export const MachineConfigView: React.FC<MachineConfigViewProps> = ({
               <button
                 type="button"
                 onClick={() => onSwitchMode('emulator')}
-                className={`px-3 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                className={`h-11 px-4 text-sm font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
                   telemetry.connectionMode === 'emulator'
                     ? 'bg-sky-600 text-white'
                     : 'text-slate-400 hover:text-slate-200'
@@ -184,7 +184,7 @@ export const MachineConfigView: React.FC<MachineConfigViewProps> = ({
               <button
                 type="button"
                 onClick={() => onSwitchMode('moonraker')}
-                className={`px-3 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                className={`h-11 px-4 text-sm font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
                   telemetry.connectionMode === 'moonraker'
                     ? 'bg-sky-600 text-white'
                     : 'text-slate-400 hover:text-slate-200'
@@ -201,7 +201,7 @@ export const MachineConfigView: React.FC<MachineConfigViewProps> = ({
               value={draft.moonrakerUrl}
               onChange={(e) => setDraft({ ...draft, moonrakerUrl: e.target.value })}
               placeholder="http://mainsailos.local:7125"
-              className="flex-1 bg-[#0c0f14] border border-slate-700 rounded-md px-3 py-2 text-xs font-mono text-slate-100 focus:outline-none focus:border-sky-500"
+              className="flex-1 bg-[#0c0f14] border border-slate-700 rounded-md h-11 px-4 text-sm font-mono text-slate-100 focus:outline-none focus:border-sky-500"
             />
             <button
               type="button"
@@ -209,7 +209,7 @@ export const MachineConfigView: React.FC<MachineConfigViewProps> = ({
                 onSaveConfig(draft);
                 onConnectMoonraker(draft.moonrakerUrl);
               }}
-              className="px-4 py-2 text-xs font-semibold text-slate-100 bg-[#1a202c] hover:bg-slate-700 border border-slate-700 rounded-md flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              className="h-11 px-4 text-sm font-semibold text-slate-100 bg-[#1a202c] hover:bg-slate-700 border border-slate-700 rounded-md flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
             >
               <Link2 className="w-3.5 h-3.5 text-sky-400" />
               Connect WebSocket
@@ -236,7 +236,7 @@ export const MachineConfigView: React.FC<MachineConfigViewProps> = ({
                   },
                 })
               }
-              className="bg-[#0e1117] border border-slate-700 rounded px-3 py-2 font-mono text-slate-100"
+              className="bg-[#0e1117] border border-slate-700 rounded-md h-11 px-3 text-sm font-mono text-slate-100"
             />
           </label>
           <label className="flex flex-col gap-1 text-xs">
@@ -253,7 +253,7 @@ export const MachineConfigView: React.FC<MachineConfigViewProps> = ({
                   },
                 })
               }
-              className="bg-[#0e1117] border border-slate-700 rounded px-3 py-2 font-mono text-slate-100"
+              className="bg-[#0e1117] border border-slate-700 rounded-md h-11 px-3 text-sm font-mono text-slate-100"
             />
           </label>
           <label className="flex flex-col gap-1 text-xs">
@@ -270,7 +270,7 @@ export const MachineConfigView: React.FC<MachineConfigViewProps> = ({
                   },
                 })
               }
-              className="bg-[#0e1117] border border-slate-700 rounded px-3 py-2 font-mono text-slate-100"
+              className="bg-[#0e1117] border border-slate-700 rounded-md h-11 px-3 text-sm font-mono text-slate-100"
             />
           </label>
 
@@ -288,7 +288,7 @@ export const MachineConfigView: React.FC<MachineConfigViewProps> = ({
                   },
                 })
               }
-              className="bg-[#0e1117] border border-slate-700 rounded px-3 py-2 font-mono text-slate-100"
+              className="bg-[#0e1117] border border-slate-700 rounded-md h-11 px-3 text-sm font-mono text-slate-100"
             />
           </label>
           <label className="flex flex-col gap-1 text-xs">
@@ -305,7 +305,7 @@ export const MachineConfigView: React.FC<MachineConfigViewProps> = ({
                   },
                 })
               }
-              className="bg-[#0e1117] border border-slate-700 rounded px-3 py-2 font-mono text-slate-100"
+              className="bg-[#0e1117] border border-slate-700 rounded-md h-11 px-3 text-sm font-mono text-slate-100"
             />
           </label>
           <label className="flex flex-col gap-1 text-xs">
@@ -322,7 +322,7 @@ export const MachineConfigView: React.FC<MachineConfigViewProps> = ({
                   },
                 })
               }
-              className="bg-[#0e1117] border border-slate-700 rounded px-3 py-2 font-mono text-slate-100"
+              className="bg-[#0e1117] border border-slate-700 rounded-md h-11 px-3 text-sm font-mono text-slate-100"
             />
           </label>
         </div>
@@ -339,7 +339,7 @@ export const MachineConfigView: React.FC<MachineConfigViewProps> = ({
               onChange={(e) =>
                 setDraft({ ...draft, stockSize: { ...draft.stockSize, x: Number(e.target.value) } })
               }
-              className="bg-[#0e1117] border border-slate-700 rounded px-3 py-2 font-mono text-slate-100"
+              className="bg-[#0e1117] border border-slate-700 rounded-md h-11 px-3 text-sm font-mono text-slate-100"
             />
           </label>
           <label className="flex flex-col gap-1 text-xs">
@@ -352,7 +352,7 @@ export const MachineConfigView: React.FC<MachineConfigViewProps> = ({
               onChange={(e) =>
                 setDraft({ ...draft, stockSize: { ...draft.stockSize, y: Number(e.target.value) } })
               }
-              className="bg-[#0e1117] border border-slate-700 rounded px-3 py-2 font-mono text-slate-100"
+              className="bg-[#0e1117] border border-slate-700 rounded-md h-11 px-3 text-sm font-mono text-slate-100"
             />
           </label>
           <label className="flex flex-col gap-1 text-xs">
@@ -365,7 +365,7 @@ export const MachineConfigView: React.FC<MachineConfigViewProps> = ({
               onChange={(e) =>
                 setDraft({ ...draft, stockSize: { ...draft.stockSize, z: Number(e.target.value) } })
               }
-              className="bg-[#0e1117] border border-slate-700 rounded px-3 py-2 font-mono text-slate-100"
+              className="bg-[#0e1117] border border-slate-700 rounded-md h-11 px-3 text-sm font-mono text-slate-100"
             />
           </label>
         </div>
@@ -380,7 +380,7 @@ export const MachineConfigView: React.FC<MachineConfigViewProps> = ({
               step={500}
               value={draft.spindleMaxRpm}
               onChange={(e) => setDraft({ ...draft, spindleMaxRpm: Number(e.target.value) })}
-              className="bg-[#0e1117] border border-slate-700 rounded px-3 py-2 font-mono text-slate-100"
+              className="bg-[#0e1117] border border-slate-700 rounded-md h-11 px-3 text-sm font-mono text-slate-100"
             />
           </label>
           <label className="flex flex-col gap-1 text-xs">
@@ -389,7 +389,7 @@ export const MachineConfigView: React.FC<MachineConfigViewProps> = ({
               type="text"
               value={draft.spindleOutputPin}
               onChange={(e) => setDraft({ ...draft, spindleOutputPin: e.target.value })}
-              className="bg-[#0e1117] border border-slate-700 rounded px-3 py-2 font-mono text-slate-100"
+              className="bg-[#0e1117] border border-slate-700 rounded-md h-11 px-3 text-sm font-mono text-slate-100"
             />
           </label>
           <label className="flex flex-col gap-1 text-xs">
@@ -403,7 +403,7 @@ export const MachineConfigView: React.FC<MachineConfigViewProps> = ({
               onChange={(e) =>
                 setDraft({ ...draft, probePlateThickness: Number(e.target.value) })
               }
-              className="bg-[#0e1117] border border-slate-700 rounded px-3 py-2 font-mono text-slate-100"
+              className="bg-[#0e1117] border border-slate-700 rounded-md h-11 px-3 text-sm font-mono text-slate-100"
             />
           </label>
         </div>
@@ -418,7 +418,7 @@ export const MachineConfigView: React.FC<MachineConfigViewProps> = ({
           <button
             type="button"
             onClick={copySnippet}
-            className="px-3 py-1.5 text-xs font-medium text-slate-200 bg-[#1a202c] hover:bg-slate-700 border border-slate-700 rounded flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            className="h-11 px-4 text-sm font-medium text-slate-200 bg-[#1a202c] hover:bg-slate-700 border border-slate-700 rounded flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
           >
             {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
             {copied ? 'Copied' : 'Copy'}
