@@ -48,7 +48,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
               <button
                 type="button"
                 onClick={onRefreshMoonraker}
-                className="px-3 py-2 text-xs font-medium text-slate-200 bg-[#1a202c] hover:bg-slate-700/70 border border-slate-700 rounded-md flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                className="h-11 px-4 text-sm font-medium text-slate-200 bg-[#1a202c] hover:bg-slate-700/70 border border-slate-700 rounded-md flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 Sync Moonraker
@@ -57,7 +57,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="px-3.5 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-500 rounded-md flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              className="h-11 px-4 text-sm font-semibold text-white bg-sky-600 hover:bg-sky-500 rounded-md flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
             >
               <Upload className="w-3.5 h-3.5" />
               Upload .nc / .gcode
@@ -107,14 +107,14 @@ export const FilesView: React.FC<FilesViewProps> = ({
                         <button
                           type="button"
                           onClick={() => onSelectFile(f, false)}
-                          className="px-2.5 py-1 text-xs font-medium text-slate-200 bg-[#1a202c] hover:bg-slate-700 border border-slate-700 rounded transition-colors whitespace-nowrap shrink-0"
+                          className="h-11 px-4 text-sm font-medium text-slate-200 bg-[#1a202c] hover:bg-slate-700 border border-slate-700 rounded transition-colors whitespace-nowrap shrink-0"
                         >
                           Preview
                         </button>
                         <button
                           type="button"
                           onClick={() => onSelectFile(f, true)}
-                          className="px-2.5 py-1 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-500 rounded flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
+                          className="h-11 px-4 text-sm font-semibold text-white bg-sky-600 hover:bg-sky-500 rounded flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
                         >
                           <Play className="w-3 h-3" />
                           Run
@@ -141,7 +141,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
           type="text"
           value={customName}
           onChange={(e) => setCustomName(e.target.value)}
-          className="bg-[#0e1117] border border-slate-700 rounded-md px-3 py-2 text-xs font-mono text-slate-100 focus:outline-none focus:border-sky-500"
+          className="bg-[#0e1117] border border-slate-700 rounded-md h-11 px-4 text-sm font-mono text-slate-100 focus:outline-none focus:border-sky-500"
         />
 
         <textarea
@@ -155,7 +155,7 @@ export const FilesView: React.FC<FilesViewProps> = ({
         <button
           type="button"
           onClick={() => onCreateCustomGcode(customName || 'custom.nc', customBody)}
-          className="px-4 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-500 rounded-md transition-colors self-end whitespace-nowrap shrink-0"
+          className="h-11 px-4 text-sm font-semibold text-white bg-sky-600 hover:bg-sky-500 rounded-md transition-colors self-end whitespace-nowrap shrink-0"
         >
           Load to Table
         </button>

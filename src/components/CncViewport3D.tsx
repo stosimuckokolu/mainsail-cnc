@@ -387,9 +387,12 @@ export const CncViewport3D = forwardRef<CncViewportHandle, CncViewport3DProps>(
       // SCM Tech 99L Cantilever / Rear-Beam Gantry Assembly (tracks X along rear Y=+500)
       const gantryGroup = new THREE.Group();
       const scmCreamMat = new THREE.MeshStandardMaterial({
-        color: 0xd6d9de,
-        metalness: 0.25,
-        roughness: 0.52,
+        color: 0x3b4352,
+        metalness: 0.35,
+        roughness: 0.6,
+        transparent: true,
+        opacity: 0.55,
+        depthWrite: false,
       });
       const scmSlateMat = new THREE.MeshStandardMaterial({
         color: 0x1e2532,
@@ -689,14 +692,15 @@ export const CncViewport3D = forwardRef<CncViewportHandle, CncViewport3DProps>(
       const plannedGroup = new THREE.Group();
       scene.add(plannedGroup);
       const plannedCutMat = new THREE.LineBasicMaterial({
-        color: 0x38bdf8,
+        color: 0x67e8f9,
         transparent: true,
-        opacity: 0.34,
+        opacity: 0.9,
+        depthTest: false,
       });
       const plannedRapidMat = new THREE.LineBasicMaterial({
         color: 0xf59e0b,
         transparent: true,
-        opacity: 0.18,
+        opacity: 0.22,
       });
       let plannedCutLines: THREE.LineSegments | null = null;
       let plannedRapidLines: THREE.LineSegments | null = null;
@@ -946,7 +950,7 @@ export const CncViewport3D = forwardRef<CncViewportHandle, CncViewport3DProps>(
           const g = new THREE.BufferGeometry();
           g.setAttribute('position', new THREE.Float32BufferAttribute(cutVerts, 3));
           plannedCutLines = new THREE.LineSegments(g, plannedCutMat);
-          plannedCutLines.renderOrder = 1;
+          plannedCutLines.renderOrder = 5;
           plannedGroup.add(plannedCutLines);
         }
         if (rapidVerts.length > 0) {
@@ -1386,7 +1390,7 @@ export const CncViewport3D = forwardRef<CncViewportHandle, CncViewport3DProps>(
           <button
             type="button"
             onClick={() => setDockCollapsed((v) => !v)}
-            className="px-3 py-1 text-[11px] font-medium text-slate-300 bg-[#141923]/95 hover:bg-[#1c2331] border border-b-0 border-slate-700/80 rounded-t-md flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            className="h-10 px-3 text-sm font-medium text-slate-300 bg-[#141923]/95 hover:bg-[#1c2331] border border-b-0 border-slate-700/80 rounded-t-md flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
           >
             {dockCollapsed ? (
               <>
@@ -1409,7 +1413,7 @@ export const CncViewport3D = forwardRef<CncViewportHandle, CncViewport3DProps>(
                     key={preset}
                     type="button"
                     onClick={() => sceneHandlesRef.current?.applyCameraPreset(preset)}
-                    className="px-2 py-1 text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800 rounded transition-colors uppercase whitespace-nowrap shrink-0"
+                    className="h-10 px-3 text-sm font-medium text-slate-300 hover:text-white hover:bg-slate-800 rounded transition-colors uppercase whitespace-nowrap shrink-0"
                   >
                     {preset}
                   </button>
@@ -1419,7 +1423,7 @@ export const CncViewport3D = forwardRef<CncViewportHandle, CncViewport3DProps>(
               <button
                 type="button"
                 onClick={() => setFollowTool((v) => !v)}
-                className={`px-2.5 py-1 text-xs font-medium rounded flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                className={`h-10 px-3 text-sm font-medium rounded flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
                   followTool
                     ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
                     : 'text-slate-300 hover:bg-slate-800 border border-transparent'
@@ -1432,7 +1436,7 @@ export const CncViewport3D = forwardRef<CncViewportHandle, CncViewport3DProps>(
               <button
                 type="button"
                 onClick={() => setShowLiveTrace((v) => !v)}
-                className={`px-2.5 py-1 text-xs font-medium rounded flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                className={`h-10 px-3 text-sm font-medium rounded flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
                   showLiveTrace
                     ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
                     : 'text-slate-400 hover:bg-slate-800 border border-transparent'
@@ -1445,7 +1449,7 @@ export const CncViewport3D = forwardRef<CncViewportHandle, CncViewport3DProps>(
               <button
                 type="button"
                 onClick={() => setShowPlanned((v) => !v)}
-                className={`px-2.5 py-1 text-xs font-medium rounded flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                className={`h-10 px-3 text-sm font-medium rounded flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
                   showPlanned
                     ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30'
                     : 'text-slate-400 hover:bg-slate-800 border border-transparent'
@@ -1458,7 +1462,7 @@ export const CncViewport3D = forwardRef<CncViewportHandle, CncViewport3DProps>(
               <button
                 type="button"
                 onClick={() => setShowRapids((v) => !v)}
-                className={`px-2.5 py-1 text-xs font-medium rounded flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                className={`h-10 px-3 text-sm font-medium rounded flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
                   showRapids
                     ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
                     : 'text-slate-400 hover:bg-slate-800 border border-transparent'
@@ -1471,7 +1475,7 @@ export const CncViewport3D = forwardRef<CncViewportHandle, CncViewport3DProps>(
               <button
                 type="button"
                 onClick={() => setShowStock((v) => !v)}
-                className={`px-2.5 py-1 text-xs font-medium rounded flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                className={`h-10 px-3 text-sm font-medium rounded flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
                   showStock
                     ? 'bg-slate-700/70 text-slate-200 border border-slate-600'
                     : 'text-slate-400 hover:bg-slate-800 border border-transparent'
@@ -1484,7 +1488,7 @@ export const CncViewport3D = forwardRef<CncViewportHandle, CncViewport3DProps>(
               <button
                 type="button"
                 onClick={() => setShowGantry((v) => !v)}
-                className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                className={`h-10 px-3 text-sm font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
                   showGantry
                     ? 'bg-slate-700/70 text-slate-200 border border-slate-600'
                     : 'text-slate-400 hover:bg-slate-800 border border-transparent'
@@ -1497,7 +1501,7 @@ export const CncViewport3D = forwardRef<CncViewportHandle, CncViewport3DProps>(
                 <button
                   type="button"
                   onClick={onClearTrace}
-                  className="px-2.5 py-1 text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800 rounded flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                  className="h-10 px-3 text-sm font-medium text-slate-300 hover:text-white hover:bg-slate-800 rounded flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
                   title="Clear live generated toolpath"
                 >
                   <Eraser className="w-3.5 h-3.5" />

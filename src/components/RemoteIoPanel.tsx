@@ -79,7 +79,7 @@ export const RemoteIoPanel: React.FC<RemoteIoPanelProps> = ({
             value={baud}
             onChange={(e) => setBaud(Number(e.target.value))}
             disabled={snapshot.transport === 'webserial'}
-            className="bg-[#0e1117] border border-slate-700 rounded px-2.5 py-2 text-xs font-mono text-slate-200"
+            className="h-12 bg-[#0e1117] border border-slate-700 rounded-lg px-3 text-sm font-mono text-slate-200"
           >
             {[115200, 230400, 460800, 921600].map((b) => (
               <option key={b} value={b}>
@@ -92,7 +92,7 @@ export const RemoteIoPanel: React.FC<RemoteIoPanelProps> = ({
             <button
               type="button"
               onClick={onDisconnectWebSerial}
-              className="px-3.5 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-500 rounded flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              className="h-12 px-4 text-sm font-semibold text-white bg-rose-600 hover:bg-rose-500 rounded-lg flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
             >
               <Unplug className="w-3.5 h-3.5" />
               Disconnect Serial
@@ -102,7 +102,7 @@ export const RemoteIoPanel: React.FC<RemoteIoPanelProps> = ({
               type="button"
               onClick={() => onConnectWebSerial(baud)}
               disabled={!webSerialSupported}
-              className="px-3.5 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-500 disabled:opacity-40 rounded flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              className="h-12 px-4 text-sm font-semibold text-white bg-sky-600 hover:bg-sky-500 disabled:opacity-40 rounded-lg flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
               title={
                 webSerialSupported
                   ? 'Connect directly to ESP32-S3 USB or RS-422 adapter'
@@ -117,7 +117,7 @@ export const RemoteIoPanel: React.FC<RemoteIoPanelProps> = ({
           <button
             type="button"
             onClick={onAllOff}
-            className="px-3 py-2 text-xs font-medium text-slate-200 bg-[#1a202c] hover:bg-slate-700 border border-slate-700 rounded transition-colors whitespace-nowrap shrink-0"
+            className="h-12 px-4 text-sm font-medium text-slate-200 bg-[#1a202c] hover:bg-slate-700 border border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
             All Outputs Off
           </button>
@@ -125,7 +125,7 @@ export const RemoteIoPanel: React.FC<RemoteIoPanelProps> = ({
           <button
             type="button"
             onClick={onDownloadCfg}
-            className="px-3 py-2 text-xs font-medium text-slate-200 bg-[#1a202c] hover:bg-slate-700 border border-slate-700 rounded flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            className="h-12 px-4 text-sm font-medium text-slate-200 bg-[#1a202c] hover:bg-slate-700 border border-slate-700 rounded-lg flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
           >
             <Download className="w-3.5 h-3.5 text-sky-400" />
             Export remote_io.cfg
@@ -155,80 +155,80 @@ export const RemoteIoPanel: React.FC<RemoteIoPanelProps> = ({
             </span>
           </div>
 
-          <div className="border border-slate-800 rounded-md overflow-hidden bg-[#10131b] max-h-[540px] overflow-y-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-[#141822] text-slate-400 border-b border-slate-800 sticky top-0">
-                <tr>
-                  <th className="py-2 px-3 font-medium">Ch</th>
-                  <th className="py-2 px-3 font-medium">Pin</th>
-                  <th className="py-2 px-3 font-medium">Signal Name</th>
-                  <th className="py-2 px-3 font-medium">Dir</th>
-                  <th className="py-2 px-3 font-medium">State</th>
-                  <th className="py-2 px-3 font-medium text-right">Control</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/70">
-                {activeChannels.map((ch) => {
-                  const bit = 1n << BigInt(ch);
-                  const isOut = (snapshot.dirMask & bit) !== 0n;
-                  const isOn = isOut
-                    ? (snapshot.outputsMask & bit) !== 0n
-                    : (snapshot.inputsMask & bit) !== 0n;
-                  const name = snapshot.names[ch] || `CH_${ch}`;
-                  const bankTag =
-                    ch >= 40 ? 'PCF IN' : ch >= 32 ? 'PCF OUT' : pinLabel(PIN_MAP[ch]);
-                  return (
-                    <tr key={ch} className="hover:bg-slate-800/35 transition-colors">
-                      <td className="py-2 px-3 font-mono text-slate-400">{ch}</td>
-                      <td className="py-2 px-3 font-mono text-slate-400">{bankTag}</td>
-                      <td className="py-2 px-3 font-mono text-slate-200">{name}</td>
-                      <td className="py-2 px-3 font-mono text-slate-400">
-                        {isOut ? 'OUT' : 'IN'}
-                      </td>
-                      <td className="py-2 px-3 font-mono">
+          {(
+            [
+              { title: 'Outputs', out: true },
+              { title: 'Inputs (sensors)', out: false },
+            ] as const
+          ).map((group) => {
+            const chans = activeChannels.filter(
+              (ch) => ((snapshot.dirMask & (1n << BigInt(ch))) !== 0n) === group.out,
+            );
+            if (chans.length === 0) return null;
+            return (
+              <div key={group.title} className="flex flex-col gap-2">
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  {group.title}
+                </h4>
+                <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-2">
+                  {chans.map((ch) => {
+                    const bit = 1n << BigInt(ch);
+                    const isOut = group.out;
+                    const isOn = isOut
+                      ? (snapshot.outputsMask & bit) !== 0n
+                      : (snapshot.inputsMask & bit) !== 0n;
+                    const name = snapshot.names[ch] || `CH_${ch}`;
+                    const bankTag =
+                      ch >= 40 ? 'PCF IN' : ch >= 32 ? 'PCF OUT' : pinLabel(PIN_MAP[ch]);
+                    const clickable = isOut || snapshot.transport === 'bench';
+                    const ledOn = isOut
+                      ? 'bg-sky-400 shadow-[0_0_10px_2px_rgba(56,189,248,0.7)]'
+                      : 'bg-emerald-400 shadow-[0_0_10px_2px_rgba(52,211,153,0.7)]';
+                    return (
+                      <button
+                        key={ch}
+                        type="button"
+                        disabled={!clickable}
+                        onClick={() =>
+                          isOut ? onToggleOutput(ch, !isOn) : onToggleBenchInput(ch)
+                        }
+                        title={
+                          isOut
+                            ? isOn
+                              ? 'Tap to turn off'
+                              : 'Tap to energize'
+                            : clickable
+                              ? 'Bench emulator: tap to simulate this sensor'
+                              : 'Sensor input'
+                        }
+                        className={`min-h-16 px-3 py-2 rounded-lg border text-left flex items-center gap-3 transition-colors disabled:cursor-default ${
+                          isOn
+                            ? isOut
+                              ? 'bg-sky-500/10 border-sky-500/60'
+                              : 'bg-emerald-500/10 border-emerald-500/60'
+                            : 'bg-[#10131b] border-slate-800 hover:border-slate-600'
+                        }`}
+                      >
                         <span
-                          className={
-                            isOn
-                              ? isOut
-                                ? 'text-sky-400 font-semibold'
-                                : 'text-emerald-400 font-semibold'
-                              : 'text-slate-500'
-                          }
-                        >
-                          {isOn ? 'ACTIVE' : 'OFF'}
+                          className={`w-3.5 h-3.5 rounded-full shrink-0 ${
+                            isOn ? ledOn : 'bg-slate-700 ring-1 ring-slate-600'
+                          }`}
+                        />
+                        <span className="flex flex-col min-w-0">
+                          <span className="font-mono text-sm font-semibold text-slate-100 truncate">
+                            {name}
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-500">
+                            CH{ch} · {bankTag}
+                          </span>
                         </span>
-                      </td>
-                      <td className="py-2 px-3 text-right">
-                        {isOut ? (
-                          <button
-                            type="button"
-                            onClick={() => onToggleOutput(ch, !isOn)}
-                            className={`px-2.5 py-1 text-[11px] font-mono rounded border transition-colors ${
-                              isOn
-                                ? 'bg-sky-600/30 border-sky-500 text-sky-200'
-                                : 'bg-[#1a202c] border-slate-700 text-slate-300 hover:text-white'
-                            }`}
-                          >
-                            {isOn ? 'Turn Off' : 'Energize'}
-                          </button>
-                        ) : snapshot.transport === 'bench' ? (
-                          <button
-                            type="button"
-                            onClick={() => onToggleBenchInput(ch)}
-                            className="px-2.5 py-1 text-[11px] font-mono rounded border bg-[#141923] border-slate-700/80 text-slate-300 hover:text-white transition-colors"
-                          >
-                            Sim Toggle
-                          </button>
-                        ) : (
-                          <span className="text-[11px] text-slate-500 font-mono">Sensor</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
         </section>
 
         {/* Exclusive Groups & Interlock Rules */}

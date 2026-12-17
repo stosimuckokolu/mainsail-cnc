@@ -27,10 +27,11 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
   const [input, setInput] = useState('');
   const [history, setHistory] = useState<string[]>([]);
   const [histIdx, setHistIdx] = useState(-1);
-  const logEndRef = useRef<HTMLDivElement | null>(null);
+  const logBoxRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    logEndRef.current?.scrollIntoView({ behavior: 'auto' });
+    const box = logBoxRef.current;
+    if (box) box.scrollTop = box.scrollHeight;
   }, [entries.length]);
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -66,7 +67,7 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
   return (
     <section className="bg-[#151922] border border-slate-800 rounded-lg p-4 flex flex-col gap-2.5">
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold text-slate-100">MDI & Klipper Console</h2>
+        <h2 className="text-base font-semibold text-slate-100">MDI & Klipper Console</h2>
         <button
           type="button"
           onClick={onClearConsole}
@@ -84,7 +85,7 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
             key={m.label}
             type="button"
             onClick={() => onSendCommand(m.cmd)}
-            className="px-2 py-1 text-[11px] font-mono text-slate-300 bg-[#1a202c] hover:bg-slate-700/70 border border-slate-700/80 rounded transition-colors whitespace-nowrap shrink-0"
+            className="h-11 px-4 text-sm font-mono text-slate-300 bg-[#1a202c] hover:bg-slate-700/70 border border-slate-700/80 rounded transition-colors whitespace-nowrap shrink-0"
           >
             {m.label}
           </button>
@@ -93,6 +94,7 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
 
       {/* Output Log */}
       <div
+        ref={logBoxRef}
         className={`bg-[#0d1016] border border-slate-800 rounded-md p-2.5 overflow-y-auto font-mono text-xs space-y-1 ${
           compact ? 'h-32' : 'h-[420px]'
         }`}
@@ -113,7 +115,6 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
             </div>
           );
         })}
-        <div ref={logEndRef} />
       </div>
 
       {/* Input Bar */}
@@ -124,11 +125,11 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
           placeholder="Send G-code or Klipper command (e.g. G1 X80 Y60 F1200)"
-          className="flex-1 min-w-0 bg-[#0d1016] border border-slate-700 focus:border-sky-500 focus:outline-none rounded-md px-3 py-2 text-xs font-mono text-slate-100 placeholder:text-slate-500"
+          className="flex-1 min-w-0 bg-[#0d1016] border border-slate-700 focus:border-sky-500 focus:outline-none rounded-md h-11 px-4 text-sm font-mono text-slate-100 placeholder:text-slate-500"
         />
         <button
           type="submit"
-          className="px-3.5 py-2 bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold rounded-md flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+          className="h-11 px-4 text-sm bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold rounded-md flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
         >
           <Send className="w-3.5 h-3.5" />
           Send

@@ -22,7 +22,7 @@ import { ConsolePanel } from './components/ConsolePanel';
 import { FilesView } from './components/FilesView';
 import { MachineConfigView } from './components/MachineConfigView';
 import { RemoteIoPanel } from './components/RemoteIoPanel';
-import { Link2, OctagonAlert, RotateCcw } from 'lucide-react';
+import { OctagonAlert, RotateCcw } from 'lucide-react';
 
 const INITIAL_CONFIG: MachineConfig = {
   name: 'SCM Tech 99L (Klipper Retrofit)',
@@ -92,6 +92,7 @@ const INITIAL_TELEMETRY: KlipperTelemetry = {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
+  const [railTab, setRailTab] = useState<'jog' | 'head' | 'job' | 'console'>('jog');
   const [config, setConfig] = useState<MachineConfig>(INITIAL_CONFIG);
   const [telemetry, setTelemetry] = useState<KlipperTelemetry>(INITIAL_TELEMETRY);
   const [files, setFiles] = useState<GCodeFileItem[]>(SAMPLE_GCODE_FILES);
@@ -110,7 +111,6 @@ export default function App() {
     },
   ]);
   const [liveTraceCount, setLiveTraceCount] = useState(0);
-  const [moonrakerUrlInput, setMoonrakerUrlInput] = useState(INITIAL_CONFIG.moonrakerUrl);
   const [remoteIo, setRemoteIo] = useState<RemoteIoSnapshot>(() => createScmDefaultSnapshot());
 
   const viewportRef = useRef<CncViewportHandle | null>(null);
@@ -171,7 +171,6 @@ export default function App() {
 
   const handleSaveConfig = useCallback((next: MachineConfig) => {
     setConfig(next);
-    setMoonrakerUrlInput(next.moonrakerUrl);
     engineRef.current?.updateConfig(next);
   }, []);
 
@@ -281,20 +280,10 @@ export default function App() {
             ? 'Offline'
             : 'Ready';
 
-  const machineStateColor =
-    telemetry.machineState === 'estop'
-      ? 'text-rose-400'
-      : telemetry.machineState === 'running'
-        ? 'text-emerald-400'
-        : telemetry.machineState === 'paused'
-          ? 'text-amber-400'
-          : telemetry.machineState === 'offline'
-            ? 'text-slate-400'
-            : 'text-sky-400';
 
   return (
     <div className="min-h-screen bg-[#0e1116] text-slate-100 flex flex-col">
-      <header className="border-b border-slate-800/90 bg-[#131720] px-5 py-3 flex items-center justify-between gap-8">
+      <header className="border-b border-slate-800/90 bg-[#131720] px-5 py-2 flex items-center justify-between gap-8">
         <a
           href="#dashboard"
           onClick={(e) => {
@@ -320,7 +309,7 @@ export default function App() {
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
-              className={`py-1 text-sm font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+              className={`py-2 text-base font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
                 activeTab === tab.id
                   ? 'border-sky-500 text-white'
                   : 'border-transparent text-slate-400 hover:text-slate-200'
@@ -331,123 +320,69 @@ export default function App() {
           ))}
         </nav>
 
-        <div className="shrink-0">
+        <div className="shrink-0 flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setActiveTab('config')}
+            title={
+              telemetry.connectionMode === 'emulator'
+                ? 'Running on the in-browser emulator, not the real machine. Tap to change.'
+                : `Moonraker: ${telemetry.connectionStatus}. Tap to change.`
+            }
+            className={`h-10 px-3 rounded-md border text-xs font-bold tracking-widest whitespace-nowrap ${
+              telemetry.connectionMode === 'emulator'
+                ? 'border-amber-500/50 bg-amber-500/10 text-amber-300'
+                : telemetry.connectionStatus === 'connected'
+                  ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-300'
+                  : 'border-rose-500/50 bg-rose-500/10 text-rose-300'
+            }`}
+          >
+            {telemetry.connectionMode === 'emulator'
+              ? 'EMULATOR'
+              : telemetry.connectionStatus === 'connected'
+                ? 'LIVE'
+                : 'OFFLINE'}
+          </button>
+          <span
+            className={`px-4 h-12 inline-flex items-center gap-2 rounded-lg text-base font-bold uppercase tracking-wide ${
+              telemetry.machineState === 'estop'
+                ? 'bg-rose-600 text-white'
+                : telemetry.machineState === 'running'
+                  ? 'bg-emerald-600 text-white'
+                  : telemetry.machineState === 'paused'
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'bg-sky-600/20 text-sky-300 border border-sky-500/40'
+            }`}
+          >
+            <span className="w-2.5 h-2.5 rounded-full bg-current" />
+            {machineStateLabel}
+          </span>
           {telemetry.machineState === 'estop' ? (
             <button
               type="button"
               onClick={() => engineRef.current?.firmwareRestart()}
-              className="px-4 py-2 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-500 rounded-md flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              className="h-14 px-6 text-base font-bold uppercase tracking-wide text-white bg-amber-600 hover:bg-amber-500 rounded-xl flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
+              <RotateCcw className="w-5 h-5" />
               Firmware Restart
             </button>
           ) : (
             <button
               type="button"
               onClick={() => engineRef.current?.emergencyStop()}
-              className="px-4 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-500 rounded-md flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              className="h-14 px-6 text-lg font-extrabold uppercase tracking-wide text-white bg-red-600 hover:bg-red-500 rounded-xl ring-4 ring-red-600/30 shadow-lg shadow-red-900/40 flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
             >
-              <OctagonAlert className="w-3.5 h-3.5" />
-              Emergency Stop
+              <OctagonAlert className="w-6 h-6" />
+              E-Stop
             </button>
           )}
         </div>
       </header>
 
-      <div className="border-b border-slate-800/80 bg-[#10141c] px-5 py-2 flex flex-wrap items-center justify-between gap-3 text-xs">
-        <div className="flex flex-wrap items-center gap-3">
-          <span className="font-semibold text-slate-200">SCM Tech 99L</span>
-          <span className="text-slate-600" aria-hidden="true">
-            ·
-          </span>
-          <span className={`font-semibold ${machineStateColor}`}>{machineStateLabel}</span>
-          <span className="text-slate-600" aria-hidden="true">
-            ·
-          </span>
-          <span className="font-mono text-slate-400">{telemetry.klipperVersion}</span>
-          <span className="text-slate-600" aria-hidden="true">
-            ·
-          </span>
-          <div className="flex items-center gap-1 bg-[#151922] border border-slate-800 rounded p-0.5">
-            <button
-              type="button"
-              onClick={() => engineRef.current?.setConnectionMode('emulator')}
-              className={`px-2.5 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                telemetry.connectionMode === 'emulator'
-                  ? 'bg-sky-600 text-white'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              Local Klipper Bench
-            </button>
-            <button
-              type="button"
-              onClick={() => engineRef.current?.setConnectionMode('moonraker')}
-              className={`px-2.5 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                telemetry.connectionMode === 'moonraker'
-                  ? 'bg-sky-600 text-white'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              Live Moonraker
-            </button>
-          </div>
-
-          {telemetry.connectionMode === 'moonraker' && (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                engineRef.current?.connectMoonraker(moonrakerUrlInput);
-              }}
-              className="flex items-center gap-1.5"
-            >
-              <input
-                type="text"
-                value={moonrakerUrlInput}
-                onChange={(e) => setMoonrakerUrlInput(e.target.value)}
-                placeholder="http://mainsailos.local:7125"
-                className="bg-[#151922] border border-slate-700 rounded px-2.5 py-1 text-xs font-mono text-slate-200 w-56 focus:outline-none focus:border-sky-500"
-              />
-              <button
-                type="submit"
-                className="px-2.5 py-1 bg-[#1a202c] hover:bg-slate-700 border border-slate-700 rounded text-slate-200 flex items-center gap-1 whitespace-nowrap shrink-0"
-              >
-                <Link2 className="w-3 h-3 text-sky-400" />
-                Connect
-              </button>
-              <span className="text-slate-400 font-mono truncate max-w-[240px]">
-                {telemetry.connectionStatus}
-              </span>
-            </form>
-          )}
-        </div>
-
-        <div className="flex items-center gap-2">
-          <label className="text-slate-400 whitespace-nowrap" htmlFor="quick-job-select">
-            Active Program
-          </label>
-          <select
-            id="quick-job-select"
-            value={activeFilename ?? ''}
-            onChange={(e) => {
-              const found = files.find((f) => f.name === e.target.value);
-              if (found) handleSelectFile(found, false);
-            }}
-            className="bg-[#151922] border border-slate-700 rounded px-2.5 py-1 text-xs font-mono text-slate-200 focus:outline-none focus:border-sky-500"
-          >
-            {files.map((f) => (
-              <option key={`${f.source}-${f.name}`} value={f.name}>
-                {f.name}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
-
-      <main className="flex-1 p-4 lg:p-5 max-w-[1680px] w-full mx-auto">
+      <main className="flex-1 p-3 w-full">
         {activeTab === 'dashboard' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-            <div className="lg:col-span-8 h-[520px] lg:h-[calc(100vh-146px)] min-h-[500px]">
+            <div className="lg:col-span-8 h-[520px] lg:h-[calc(100vh-96px)] min-h-[500px]">
               <CncViewport3D
                 ref={viewportRef}
                 telemetry={telemetry}
@@ -458,7 +393,7 @@ export default function App() {
               />
             </div>
 
-            <div className="lg:col-span-4 flex flex-col gap-3 lg:max-h-[calc(100vh-146px)] lg:overflow-y-auto pr-0.5">
+            <div className="lg:col-span-4 flex flex-col gap-3 lg:h-[calc(100vh-96px)] min-h-0">
               <DroPanel
                 telemetry={telemetry}
                 spindleMaxRpm={config.spindleMaxRpm}
@@ -467,38 +402,90 @@ export default function App() {
                 onSetSpindle={(rpm) => engineRef.current?.setSpindle(rpm)}
               />
 
-              <ScmHeadPanel
-                activeTool={telemetry.activeTool}
-                onSelectTool={(tool) => engineRef.current?.selectHeadTool(tool)}
-              />
+              <div className="grid grid-cols-4 gap-1 bg-[#0e1117] border border-slate-800 rounded-xl p-1">
+                {([
+                  ['jog', 'Jog'],
+                  ['head', 'Head'],
+                  ['job', 'Program'],
+                  ['console', 'Console'],
+                ] as const).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setRailTab(id)}
+                    className={`h-12 rounded-lg text-base font-semibold transition-colors ${
+                      railTab === id ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
 
-              <JogPanel
-                telemetry={telemetry}
-                onJog={(axis, delta) => engineRef.current?.jogAxis(axis, delta)}
-                onHome={(axes) => engineRef.current?.homeAxes(axes)}
-                onProbeZ={() => engineRef.current?.probeZ()}
-                onGoToWorkZero={() => engineRef.current?.goToWorkZero()}
-              />
-
-              <JobControlPanel
-                telemetry={telemetry}
-                filename={activeFilename}
-                parsedGCode={parsedGCode}
-                spindleMaxRpm={config.spindleMaxRpm}
-                onStartJob={handleStartJob}
-                onPauseResume={() => engineRef.current?.pauseOrResumeJob()}
-                onStopJob={() => engineRef.current?.stopJob()}
-                onFeedOverride={(pct) => engineRef.current?.setFeedrateOverride(pct)}
-                onSetSpindle={(rpm) => engineRef.current?.setSpindle(rpm)}
-                onUploadClick={() => setActiveTab('files')}
-              />
-
-              <ConsolePanel
-                entries={consoleEntries}
-                onSendCommand={(cmd) => engineRef.current?.sendMdiCommand(cmd)}
-                onClearConsole={() => setConsoleEntries([])}
-                compact
-              />
+              <div className="flex-1 min-h-0 overflow-y-auto">
+                {railTab === 'jog' && (
+                  <JogPanel
+                    telemetry={telemetry}
+                    onJog={(axis, delta) => engineRef.current?.jogAxis(axis, delta)}
+                    onHome={(axes) => engineRef.current?.homeAxes(axes)}
+                    onProbeZ={() => engineRef.current?.probeZ()}
+                    onGoToWorkZero={() => engineRef.current?.goToWorkZero()}
+                  />
+                )}
+                {railTab === 'head' && (
+                  <ScmHeadPanel
+                    activeTool={telemetry.activeTool}
+                    onSelectTool={(tool) => engineRef.current?.selectHeadTool(tool)}
+                  />
+                )}
+                {railTab === 'job' && (
+                  <div className="flex flex-col gap-3">
+                    <div className="flex items-center gap-2">
+                      <label
+                        className="text-sm text-slate-400 whitespace-nowrap"
+                        htmlFor="quick-job-select"
+                      >
+                        Program
+                      </label>
+                      <select
+                        id="quick-job-select"
+                        value={activeFilename ?? ''}
+                        onChange={(e) => {
+                          const found = files.find((f) => f.name === e.target.value);
+                          if (found) handleSelectFile(found, false);
+                        }}
+                        className="flex-1 min-w-0 bg-[#151922] border border-slate-700 rounded-lg h-12 px-3 text-sm font-mono text-slate-200 focus:outline-none focus:border-sky-500"
+                      >
+                        {files.map((f) => (
+                          <option key={`${f.source}-${f.name}`} value={f.name}>
+                            {f.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <JobControlPanel
+                      telemetry={telemetry}
+                      filename={activeFilename}
+                      parsedGCode={parsedGCode}
+                      spindleMaxRpm={config.spindleMaxRpm}
+                      onStartJob={handleStartJob}
+                      onPauseResume={() => engineRef.current?.pauseOrResumeJob()}
+                      onStopJob={() => engineRef.current?.stopJob()}
+                      onFeedOverride={(pct) => engineRef.current?.setFeedrateOverride(pct)}
+                      onSetSpindle={(rpm) => engineRef.current?.setSpindle(rpm)}
+                      onUploadClick={() => setActiveTab('files')}
+                    />
+                  </div>
+                )}
+                {railTab === 'console' && (
+                  <ConsolePanel
+                    entries={consoleEntries}
+                    onSendCommand={(cmd) => engineRef.current?.sendMdiCommand(cmd)}
+                    onClearConsole={() => setConsoleEntries([])}
+                    compact
+                  />
+                )}
+              </div>
             </div>
           </div>
         )}

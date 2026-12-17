@@ -6,117 +6,170 @@ interface ScmHeadPanelProps {
   onSelectTool: (tool: ActiveHeadTool) => void;
 }
 
-export const ScmHeadPanel: React.FC<ScmHeadPanelProps> = ({
-  activeTool,
-  onSelectTool,
-}) => {
+// Boring block layout seen from above (X to the right, Y up), in mm, matching
+// the drill positions used by the 3D head model in CncViewport3D:
+// 9 vertical drills along X and 5 along Y on a 32 mm pitch.
+const V_DRILLS: Array<{ num: number; x: number; y: number }> = [
+  ...Array.from({ length: 9 }, (_, i) => ({ num: i + 1, x: 85 + i * 32, y: 15 })),
+  ...Array.from({ length: 5 }, (_, j) => ({ num: 10 + j, x: 85, y: 15 + (j + 1) * 32 })),
+];
+
+// Side drills: position of the drill body and the direction its bit points.
+const H_DRILLS: Array<{ num: number; x: number; y: number; dir: '+X' | '-X' | '+Y' | '-Y' }> = [
+  { num: 1, x: 352, y: 47, dir: '+X' },
+  { num: 2, x: 352, y: 79, dir: '+X' },
+  { num: 3, x: 44, y: 112, dir: '-X' },
+  { num: 4, x: 44, y: 144, dir: '-X' },
+  { num: 5, x: 175, y: 178, dir: '+Y' },
+  { num: 6, x: 207, y: -16, dir: '-Y' },
+];
+
+const ARROW: Record<'+X' | '-X' | '+Y' | '-Y', string> = {
+  '+X': 'M 15 -6 L 24 0 L 15 6 Z',
+  '-X': 'M -15 -6 L -24 0 L -15 6 Z',
+  '+Y': 'M -6 -15 L 0 -24 L 6 -15 Z',
+  '-Y': 'M -6 15 L 0 24 L 6 15 Z',
+};
+
+// SVG y grows downwards, machine Y grows upwards (toward the rear).
+const toSvgY = (y: number) => 120 - y;
+
+export const ScmHeadPanel: React.FC<ScmHeadPanelProps> = ({ activeTool, onSelectTool }) => {
+  const bigButton = (active: boolean) =>
+    `h-12 px-3 text-base font-semibold rounded-lg border transition-colors ${
+      active
+        ? 'bg-sky-600/25 border-sky-400 text-sky-100'
+        : 'bg-[#1a202c] border-slate-700/80 text-slate-300 hover:bg-slate-700/60'
+    }`;
+
   return (
-    <section className="bg-[#151922] border border-slate-800 rounded-lg p-4 flex flex-col gap-3">
+    <section className="bg-[#151922] border border-slate-800 rounded-xl p-4 flex flex-col gap-3">
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold text-slate-100">SCM Tech 99L Head Unit</h2>
-        <span className="text-xs font-mono text-sky-300">{activeTool.label}</span>
+        <h2 className="text-base font-semibold text-slate-100">Head Unit</h2>
+        <span className="text-sm font-mono font-semibold text-sky-300">{activeTool.label}</span>
       </div>
 
-      {/* Main Spindle & Circular Saw */}
       <div className="grid grid-cols-2 gap-2">
         <button
           type="button"
-          onClick={() =>
-            onSelectTool({ mode: 'spindle', index: 0, label: 'Main Spindle (T0)' })
-          }
-          className={`px-3 py-1.5 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 ${
-            activeTool.mode === 'spindle'
-              ? 'bg-sky-600/25 border-sky-500 text-sky-200'
-              : 'bg-[#1a202c] border-slate-700/80 text-slate-300 hover:bg-slate-700/60'
-          }`}
+          onClick={() => onSelectTool({ mode: 'spindle', index: 0, label: 'Main Spindle (T0)' })}
+          className={bigButton(activeTool.mode === 'spindle')}
         >
-          Main Spindle (T0)
+          Spindle <span className="font-mono text-sm opacity-70">T0</span>
         </button>
-
         <button
           type="button"
-          onClick={() =>
-            onSelectTool({ mode: 'saw', index: 0, label: 'Circular Saw (T30)' })
-          }
-          className={`px-3 py-1.5 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 ${
-            activeTool.mode === 'saw'
-              ? 'bg-sky-600/25 border-sky-500 text-sky-200'
-              : 'bg-[#1a202c] border-slate-700/80 text-slate-300 hover:bg-slate-700/60'
-          }`}
+          onClick={() => onSelectTool({ mode: 'saw', index: 0, label: 'Circular Saw (T30)' })}
+          className={bigButton(activeTool.mode === 'saw')}
         >
-          Circular Saw (T30)
+          Saw <span className="font-mono text-sm opacity-70">T30</span>
         </button>
       </div>
 
-      {/* 14 Top (Vertical) Drills */}
-      <div className="flex flex-col gap-1.5">
-        <span className="text-[11px] text-slate-400">
-          Top Vertical Drills (14 · 9X + 5Y)
-        </span>
-        <div className="grid grid-cols-7 gap-1">
-          {Array.from({ length: 14 }, (_, idx) => {
-            const num = idx + 1;
-            const active = activeTool.mode === 'v_drill' && activeTool.index === num;
-            return (
-              <button
-                key={num}
-                type="button"
-                onClick={() =>
-                  onSelectTool({
-                    mode: 'v_drill',
-                    index: num,
-                    label: `Top Drill V${num} (T${num})`,
-                  })
-                }
-                className={`py-1 text-[11px] font-mono rounded border transition-colors ${
-                  active
-                    ? 'bg-cyan-500/25 border-cyan-400 text-cyan-200 font-semibold'
-                    : 'bg-[#10131b] border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
-                }`}
-              >
-                V{num}
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      <div className="rounded-lg border border-slate-800 bg-[#0d1016] p-2">
+        <svg
+          viewBox="12 -90 376 262"
+          className="w-full h-auto select-none"
+          role="group"
+          aria-label="Boring head, top view"
+        >
+          {/* Boring block outline */}
+          <rect x={62} y={toSvgY(200)} width={276} height={196} rx={10} fill="#151a24" stroke="#334155" />
 
-      {/* 6 Side (Horizontal) Drills */}
-      <div className="flex flex-col gap-1.5">
-        <span className="text-[11px] text-slate-400">
-          Side Horizontal Drills (6 · 4X + 2Y)
-        </span>
-        <div className="grid grid-cols-6 gap-1">
-          {[
-            { num: 1, label: 'H1 +X' },
-            { num: 2, label: 'H2 +X' },
-            { num: 3, label: 'H3 -X' },
-            { num: 4, label: 'H4 -X' },
-            { num: 5, label: 'H5 +Y' },
-            { num: 6, label: 'H6 -Y' },
-          ].map((item) => {
-            const active = activeTool.mode === 'h_drill' && activeTool.index === item.num;
+          {/* Axis hint */}
+          <g transform="translate(22 158)" className="fill-slate-500" fontSize={11} fontFamily="var(--font-mono)">
+            <line x1={0} y1={0} x2={26} y2={0} stroke="#f87171" strokeWidth={2} />
+            <text x={30} y={4} fill="#f87171">X</text>
+            <line x1={0} y1={0} x2={0} y2={-26} stroke="#34d399" strokeWidth={2} />
+            <text x={-4} y={-30} fill="#34d399">Y</text>
+          </g>
+
+          {V_DRILLS.map((d) => {
+            const active = activeTool.mode === 'v_drill' && activeTool.index === d.num;
             return (
-              <button
-                key={item.num}
-                type="button"
+              <g
+                key={`v${d.num}`}
+                transform={`translate(${d.x} ${toSvgY(d.y)})`}
+                className="cursor-pointer"
+                role="button"
+                aria-label={`Top drill V${d.num} (T${d.num})`}
+                aria-pressed={active}
                 onClick={() =>
-                  onSelectTool({
-                    mode: 'h_drill',
-                    index: item.num,
-                    label: `Side Drill H${item.num} (T${20 + item.num})`,
-                  })
+                  onSelectTool({ mode: 'v_drill', index: d.num, label: `Top Drill V${d.num} (T${d.num})` })
                 }
-                className={`py-1 text-[11px] font-mono rounded border transition-colors ${
-                  active
-                    ? 'bg-cyan-500/25 border-cyan-400 text-cyan-200 font-semibold'
-                    : 'bg-[#10131b] border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
-                }`}
               >
-                {item.label}
-              </button>
+                <rect x={-16} y={-16} width={32} height={32} fill="transparent" />
+                <circle
+                  r={14}
+                  fill={active ? '#0891b2' : '#1e2532'}
+                  stroke={active ? '#67e8f9' : '#475569'}
+                  strokeWidth={active ? 2.5 : 1.5}
+                />
+                <text
+                  textAnchor="middle"
+                  dy={4}
+                  fontSize={11}
+                  fontWeight={active ? 700 : 500}
+                  fontFamily="var(--font-mono)"
+                  fill={active ? '#ecfeff' : '#cbd5e1'}
+                >
+                  {d.num}
+                </text>
+              </g>
             );
           })}
+
+          {H_DRILLS.map((d) => {
+            const active = activeTool.mode === 'h_drill' && activeTool.index === d.num;
+            const horizontal = d.dir === '+X' || d.dir === '-X';
+            return (
+              <g
+                key={`h${d.num}`}
+                transform={`translate(${d.x} ${toSvgY(d.y)})`}
+                className="cursor-pointer"
+                role="button"
+                aria-label={`Side drill H${d.num} ${d.dir} (T${20 + d.num})`}
+                aria-pressed={active}
+                onClick={() =>
+                  onSelectTool({ mode: 'h_drill', index: d.num, label: `Side Drill H${d.num} (T${20 + d.num})` })
+                }
+              >
+                <rect x={-20} y={-16} width={40} height={32} fill="transparent" />
+                <rect
+                  x={horizontal ? -15 : -13}
+                  y={horizontal ? -13 : -15}
+                  width={horizontal ? 30 : 26}
+                  height={horizontal ? 26 : 30}
+                  rx={5}
+                  fill={active ? '#0891b2' : '#1e2532'}
+                  stroke={active ? '#67e8f9' : '#f59e0b'}
+                  strokeWidth={active ? 2.5 : 1.5}
+                />
+                <path d={ARROW[d.dir]} fill={active ? '#67e8f9' : '#f59e0b'} />
+                <text
+                  textAnchor="middle"
+                  dy={4}
+                  fontSize={10}
+                  fontWeight={active ? 700 : 500}
+                  fontFamily="var(--font-mono)"
+                  fill={active ? '#ecfeff' : '#fcd34d'}
+                >
+                  H{d.num}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+        <div className="flex items-center justify-between px-1 pt-1 text-xs text-slate-500">
+          <span>Top view · tap a drill to select it</span>
+          <span className="flex items-center gap-3">
+            <span className="flex items-center gap-1">
+              <span className="w-2.5 h-2.5 rounded-full border border-slate-500" /> V1–V14
+            </span>
+            <span className="flex items-center gap-1">
+              <span className="w-2.5 h-2.5 rounded-sm border border-amber-500" /> H1–H6
+            </span>
+          </span>
         </div>
       </div>
     </section>
